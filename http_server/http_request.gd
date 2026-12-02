@@ -3,8 +3,7 @@ extends RefCounted
 
 
 var method: StringName
-var headers: Dictionary
+var headers := Headers.new()
 var protocol: String
 var uri: Uri
 var body: PackedByteArray
-var cookies: Dictionary
