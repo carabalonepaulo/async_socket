@@ -14,6 +14,7 @@ var remaining: int = 0
 
 var _reader: HttpReader
 var _max_body: int
+var _default_timeout_ms: int
 var _received := 0
 var _complete := false
 var _chunk_remaining := 0
@@ -24,11 +25,13 @@ func _init(
 	reader: HttpReader,
 	_framing: Framing,
 	_content_length: int,
-	max_body: int
+	max_body: int,
+	default_timeout_ms: int = 10_000
 ) -> void:
 	_reader = reader
 	framing = _framing
 	_max_body = maxi(max_body, 0)
+	_default_timeout_ms = default_timeout_ms
 
 	match framing:
 		Framing.CONTENT_LENGTH:
@@ -53,11 +56,12 @@ func read_some(max_size: int, timeout_ms: int = -1) -> Array:
 	if _complete:
 		return [OK, PackedByteArray()]
 
+	var effective_timeout := _timeout(timeout_ms)
 	match framing:
 		Framing.CONTENT_LENGTH:
-			return await _read_content_length(mini(max_size, remaining), timeout_ms)
+			return await _read_content_length(mini(max_size, remaining), effective_timeout)
 		Framing.CHUNKED:
-			return await _read_chunked(mini(max_size, READ_CHUNK), timeout_ms)
+			return await _read_chunked(mini(max_size, READ_CHUNK), effective_timeout)
 		_:
 			return [OK, PackedByteArray()]
 
@@ -199,3 +203,7 @@ func _read_chunked(max_size: int, timeout_ms: int) -> Array:
 		return [OK, chunk]
 
 	return [ERR_INVALID_DATA, null]
+
+
+func _timeout(timeout_ms: int) -> int:
+	return _default_timeout_ms if timeout_ms < 0 else timeout_ms

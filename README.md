@@ -113,6 +113,112 @@ It listens on `127.0.0.1:8080` and exposes:
 
 Use any HTTP client to exercise the routes.
 
+## HTTP API
+
+### AsyncHttpServer
+
+```gdscript
+var server := AsyncHttpServer.new(8080, 128, 10_000)
+server.request_received.connect(_on_request)
+server.start()
+
+func _process(_delta: float) -> void:
+    server.poll(2)
+```
+
+`AsyncHttpServer.new(port, cap := 1024, request_timeout_ms := 10_000)`.
+`request_received(request, response)` is emitted after the headers are parsed,
+before the body is read.
+
+### HttpRequest
+
+- `method: StringName`
+- `uri: Uri` (`uri.path`, `uri.query`, `uri.scheme`, ...)
+- `protocol: String`
+- `headers: Headers`
+- `body: HttpBody`
+
+### Headers
+
+Ordered and case-insensitive. Duplicates are preserved.
+
+```gdscript
+headers.get_value('content-type')
+headers.get_all('cookie')
+headers.has('content-length')
+headers.has_token('connection', 'keep-alive')
+headers.set_value('content-type', 'text/plain')
+headers.add('set-cookie', 'a=1')
+headers.remove('x-debug')
+headers.keys()
+headers.validate()
+```
+
+Header names and values are validated before responses are sent, rejecting
+CR/LF injection and malformed names.
+
+### HttpBody
+
+```gdscript
+await request.body.read_some(64 * 1024, 5000)
+await request.body.read_all(1_048_576, 5000)
+await request.body.discard(5000)
+await request.body.get_text(1_048_576, 5000)
+await request.body.get_json(1_048_576, 5000)
+request.body.is_complete()
+request.body.framing   # NONE, CONTENT_LENGTH, CHUNKED
+request.body.remaining # -1 for chunked
+```
+
+`read_*` and the helpers return `[Error, PackedByteArray/String/Variant?]`.
+`-1` uses the server request timeout. The server never pre-reads the body. If
+the handler responds without consuming it, the connection closes after the
+response.
+
+### HttpResponse
+
+```gdscript
+response.set_body_text('hello')
+response.headers.set_value('content-type', 'text/plain')
+response.send(200)
+```
+
+Streaming:
+
+```gdscript
+response.headers.set_value('content-type', 'text/plain')
+response.send_headers(200)
+response.write('chunk\n'.to_utf8_buffer())
+response.end()
+```
+
+- `send()` uses `Content-Length`.
+- `send_headers()` without a length uses chunked on HTTP/1.1.
+- `write()` is queued and drained on `poll`; partial sends are retried.
+- `finished` is emitted only after all bytes are sent.
+- `HEAD` suppresses the body but keeps `Content-Length`.
+- `204` and `304` send no body and no `Content-Length`.
+
+### SseStream
+
+```gdscript
+var sse := SseStream.new(response)
+sse.start()
+sse.send_event('hello', 'message', '1')
+sse.comment('ping')
+sse.close()
+```
+
+### Limits
+
+- request line and header line: 8 KB
+- header count: 10,000
+- request body: 8 MB
+- request timeout: 10 seconds by default
+
+Duplicate `Content-Length`, invalid `Content-Length`, and
+`Transfer-Encoding` plus `Content-Length` are rejected.
+
 ## Example
 
 ### Server

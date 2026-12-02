@@ -83,6 +83,7 @@ var headers := Headers.new()
 var body := PackedByteArray()
 var http_version := '1.1'
 var close_after := false
+var suppress_body := false
 
 var headers_sent: bool:
 	get: return _headers_sent
@@ -92,6 +93,7 @@ var _headers_sent := false
 var _ended := false
 var _finished := false
 var _chunked := false
+var _no_body := false
 var _outbox := PackedByteArray()
 var _out_offset := 0
 
@@ -110,13 +112,18 @@ func send(code := 200) -> void:
 	if _ended or _finished:
 		return
 
-	if not headers.has('content-length'):
+	_no_body = suppress_body or code == 204 or code == 304
+
+	if code == 204 or code == 304:
+		headers.remove('content-length')
+		headers.remove('transfer-encoding')
+	elif not headers.has('content-length'):
 		headers.set_value('Content-Length', str(body.size()))
 
 	if send_headers(code) != OK:
 		return
 
-	if not body.is_empty():
+	if not _no_body and not body.is_empty():
 		_queue(body)
 
 	end()
@@ -128,26 +135,39 @@ func send_headers(code := 200) -> Error:
 	if _ended or _headers_sent:
 		return ERR_ALREADY_IN_USE
 
-	var has_length := headers.has('content-length')
-	var has_encoding := headers.has('transfer-encoding')
-
-	if has_length and has_encoding:
+	if headers.validate() != OK:
 		_abort()
 		return ERR_INVALID_PARAMETER
 
-	if has_length:
+	_no_body = suppress_body or code == 204 or code == 304
+
+	if _no_body:
+		headers.remove('transfer-encoding')
+		if code == 204 or code == 304:
+			headers.remove('content-length')
 		_chunked = false
-	elif has_encoding:
-		if not headers.has_token('transfer-encoding', 'chunked'):
+		close_after = false
+	else:
+		var has_length := headers.has('content-length')
+		var has_encoding := headers.has('transfer-encoding')
+
+		if has_length and has_encoding:
 			_abort()
 			return ERR_INVALID_PARAMETER
-		_chunked = true
-	elif http_version == '1.1':
-		headers.set_value('Transfer-Encoding', 'chunked')
-		_chunked = true
-	else:
-		_chunked = false
-		close_after = true
+
+		if has_length:
+			_chunked = false
+		elif has_encoding:
+			if not headers.has_token('transfer-encoding', 'chunked'):
+				_abort()
+				return ERR_INVALID_PARAMETER
+			_chunked = true
+		elif http_version == '1.1':
+			headers.set_value('Transfer-Encoding', 'chunked')
+			_chunked = true
+		else:
+			_chunked = false
+			close_after = true
 
 	_headers_sent = true
 	emit_signal("before_send")
@@ -161,7 +181,7 @@ func write(data: PackedByteArray) -> Error:
 		return ERR_UNAVAILABLE
 	if not _headers_sent:
 		return ERR_UNCONFIGURED
-	if data.is_empty():
+	if _no_body or data.is_empty():
 		return OK
 
 	if _chunked:

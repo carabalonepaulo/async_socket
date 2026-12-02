@@ -19,11 +19,15 @@ func _run_all() -> void:
 	await _test('SSE incremental', _test_sse_incremental)
 	await _test('headers before body', _test_headers_before_body)
 	await _test('connection close', _test_connection_close)
+	await _test('header timeout', _test_header_timeout)
+	await _test('limits and framing', _test_limits)
+	await _test('header validation', _test_header_validation)
+	await _test('HEAD/204/304', _test_no_body)
 
 
 func _before_test() -> void:
 	_port = TestNet.free_port()
-	_server = AsyncHttpServer.new(_port, 16)
+	_server = AsyncHttpServer.new(_port, 16, 1000)
 	_server.request_received.connect(_on_request)
 
 	var error := _server.start()
@@ -87,6 +91,11 @@ func _on_request(req: HttpRequest, res: HttpResponse) -> void:
 			res.headers.set_value('connection', 'close')
 			res.set_body_text('bye')
 			res.send(200)
+		'/no-content':
+			res.set_body_text('ignored')
+			res.send(204)
+		'/not-modified':
+			res.send(304)
 		'/':
 			res.headers.set_value('content-type', 'text/plain')
 			res.set_body_text('hello')
@@ -306,6 +315,101 @@ func _test_connection_close() -> void:
 	_check(closed, 'server closes the connection')
 
 
+func _test_header_timeout() -> void:
+	var raw := await _raw_connect()
+	var client: AsyncSocket.TcpClient = raw['client']
+
+	_check(await _raw_send(client, 'GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n'.to_ascii_buffer()), 'partial headers sent')
+
+	var closed := await _wait_until(func() -> bool: return client.state != AsyncSocket.TcpClient.State.CONNECTED, 2000)
+	_check(closed, 'incomplete headers time out')
+
+
+func _test_limits() -> void:
+	var duplicate_length := await _raw_exchange(
+		'POST /echo HTTP/1.1\r\n'
+		+ 'Host: 127.0.0.1\r\n'
+		+ 'Content-Length: 1\r\n'
+		+ 'Content-Length: 1\r\n'
+		+ '\r\n'
+	)
+	_check(duplicate_length['status'] == 400, 'duplicate Content-Length returns 400')
+
+	var ambiguous := await _raw_exchange(
+		'POST /echo HTTP/1.1\r\n'
+		+ 'Host: 127.0.0.1\r\n'
+		+ 'Content-Length: 5\r\n'
+		+ 'Transfer-Encoding: chunked\r\n'
+		+ '\r\n'
+	)
+	_check(ambiguous['status'] == 400, 'Content-Length plus Transfer-Encoding returns 400')
+
+	var too_large := await _raw_exchange(
+		'POST /echo HTTP/1.1\r\n'
+		+ 'Host: 127.0.0.1\r\n'
+		+ 'Content-Length: 8388609\r\n'
+		+ '\r\n'
+	)
+	_check(too_large['status'] == 413, 'oversized Content-Length returns 413')
+
+	var long_header := await _raw_exchange(
+		'GET / HTTP/1.1\r\n'
+		+ 'Host: 127.0.0.1\r\n'
+		+ 'X-Long: ' + 'a'.repeat(9000) + '\r\n'
+		+ '\r\n'
+	)
+	_check(long_header['status'] == 431, 'oversized header returns 431')
+
+	var invalid_name := await _raw_exchange(
+		'GET / HTTP/1.1\r\n'
+		+ 'Host: 127.0.0.1\r\n'
+		+ 'Bad Name: value\r\n'
+		+ '\r\n'
+	)
+	_check(invalid_name['status'] == 400, 'invalid header name returns 400')
+
+
+func _test_header_validation() -> void:
+	var valid := Headers.new()
+	valid.add('X-Test', 'ok')
+	_check(valid.validate() == OK, 'valid header passes validation')
+
+	var bad_name := Headers.new()
+	bad_name.add('Bad Name', 'value')
+	_check(bad_name.validate() != OK, 'invalid header name fails validation')
+
+	var bad_value := Headers.new()
+	bad_value.add('X-Test', 'bad\r\nInjected: yes')
+	_check(bad_value.validate() != OK, 'CRLF in header value fails validation')
+
+
+func _test_no_body() -> void:
+	var head := await _request('/', HTTPClient.METHOD_HEAD)
+	_check(head[0] == HTTPRequest.RESULT_SUCCESS, 'HEAD result is success')
+	_check(head[1] == 200, 'HEAD status is 200')
+	_check((head[3] as PackedByteArray).is_empty(), 'HEAD has no body')
+	_check(_has_header(head, 'content-length'), 'HEAD keeps Content-Length')
+
+	var no_content := await _raw_exchange('GET /no-content HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n')
+	_check(no_content['error'] == OK and no_content['status'] == 204, '204 status is preserved')
+	_check((no_content['body'] as PackedByteArray).is_empty(), '204 has no body')
+	_check(not _response_has_header_name(no_content['headers'], 'content-length'), '204 has no Content-Length')
+
+	var not_modified := await _raw_exchange('GET /not-modified HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n')
+	_check(not_modified['error'] == OK and not_modified['status'] == 304, '304 status is preserved')
+	_check((not_modified['body'] as PackedByteArray).is_empty(), '304 has no body')
+	_check(not _response_has_header_name(not_modified['headers'], 'content-length'), '304 has no Content-Length')
+
+
+func _raw_exchange(payload: String) -> Dictionary:
+	var raw := await _raw_connect()
+	var client: AsyncSocket.TcpClient = raw['client']
+	var reader: HttpReader = raw['reader']
+
+	await _raw_send(client, payload.to_ascii_buffer())
+	return await _read_raw_response(reader)
+
+
 func _raw_connect() -> Dictionary:
 	var client := AsyncSocket.TcpClient.new()
 	_track(client)
@@ -441,5 +545,13 @@ func _response_has_header(headers: PackedStringArray, name: String, token: Strin
 	for header in headers:
 		var lower := header.to_lower()
 		if lower.begins_with(prefix) and lower.find(token) != -1:
+			return true
+	return false
+
+
+func _response_has_header_name(headers: PackedStringArray, name: String) -> bool:
+	var prefix := name.to_lower() + ':'
+	for header in headers:
+		if header.to_lower().begins_with(prefix):
 			return true
 	return false

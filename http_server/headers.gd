@@ -16,6 +16,46 @@ class Header extends RefCounted:
 		value = _value
 
 
+const TOKEN_EXTRA := "!#$%&'*+-.^_`|~"
+
+
+static func is_valid_name(name: String) -> bool:
+	if name.is_empty():
+		return false
+
+	for i in name.length():
+		var code := name.unicode_at(i)
+		var valid := (
+			(code >= 48 and code <= 57)
+			or (code >= 65 and code <= 90)
+			or (code >= 97 and code <= 122)
+		)
+		if not valid and not TOKEN_EXTRA.contains(name.substr(i, 1)):
+			return false
+
+	return true
+
+
+static func is_valid_value(value: String) -> bool:
+	for i in value.length():
+		var code := value.unicode_at(i)
+		if code == 0 or code == 10 or code == 13:
+			return false
+		if code < 32 and code != 9:
+			return false
+		if code == 127:
+			return false
+
+	return true
+
+
+func validate() -> Error:
+	for entry in _entries:
+		if not is_valid_name(entry.key) or not is_valid_value(entry.value):
+			return ERR_INVALID_PARAMETER
+	return OK
+
+
 var _entries: Array[Header] = []
 
 

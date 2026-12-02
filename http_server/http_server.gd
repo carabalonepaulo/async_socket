@@ -11,11 +11,13 @@ const HEADER_LIMIT := 10_000
 
 var _socket: AsyncSocket.TcpListener
 var _responses: Array[HttpResponse] = []
+var _request_timeout_ms: int
 
 
-func _init(port: int, cap := 1024) -> void:
+func _init(port: int, cap := 1024, request_timeout_ms := 10_000) -> void:
 	_socket = AsyncSocket.TcpListener.new('0.0.0.0', port, cap)
 	_socket.client_connected.connect(_handle_connect)
+	_request_timeout_ms = request_timeout_ms
 
 
 func start() -> Error:
@@ -57,7 +59,7 @@ func _handle_request(reader: HttpReader) -> bool:
 
 	# https://tools.ietf.org/html/rfc7230#section-3.5
 	for i in 2:
-		result = await reader.read_line()
+		result = await reader.read_line(_request_timeout_ms)
 		if result[0] != OK:
 			if result[0] == ERR_INVALID_DATA:
 				response.send_status(431)
@@ -81,11 +83,12 @@ func _handle_request(reader: HttpReader) -> bool:
 	request.uri = Uri.new(parts[1])
 	request.protocol = parts[2].replace('HTTP/', '')
 	response.http_version = request.protocol
+	response.suppress_body = request.method == 'HEAD'
 
 	# headers
 	var count := 0
 	while true:
-		result = await reader.read_line()
+		result = await reader.read_line(_request_timeout_ms)
 		if result[0] != OK:
 			if result[0] == ERR_INVALID_DATA:
 				response.send_status(431)
@@ -102,6 +105,9 @@ func _handle_request(reader: HttpReader) -> bool:
 
 		var name := line.substr(0, separator).strip_edges()
 		var value := line.substr(separator + 1).strip_edges()
+		if not Headers.is_valid_name(name) or not Headers.is_valid_value(value):
+			response.send_status(400)
+			return false
 		request.headers.add(name, value)
 
 		count += 1
@@ -141,7 +147,7 @@ func _handle_request(reader: HttpReader) -> bool:
 			return false
 		framing = HttpBody.Framing.CONTENT_LENGTH
 
-	request.body = HttpBody.new(reader, framing, content_length, MAX_BODY)
+	request.body = HttpBody.new(reader, framing, content_length, MAX_BODY, _request_timeout_ms)
 
 	if request.headers.has('expect'):
 		if request.headers.get_value('expect').find('100-continue') == -1:
