@@ -1,2 +1,7 @@
 # Godot 4+ specific ignores
 .godot/
+
+# OS / editor clutter
+.DS_Store
+Thumbs.db
+*.tmp

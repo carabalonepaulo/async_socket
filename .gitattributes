@@ -1,2 +1,8 @@
 # Normalize EOL for all files that Git considers text files.
 * text=auto eol=lf
+
+# Only ship the addon folder in Asset Store archives.
+# `git archive` (used to build release ZIPs) drops everything outside addons/.
+/** export-ignore
+/addons !export-ignore
+/addons/** !export-ignore

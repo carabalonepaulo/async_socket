@@ -6,6 +6,38 @@ No threads, no blocking calls. You call `poll()` from your normal game loop;
 the game keeps running while connections, reads and writes progress. Async
 functions only advance while `poll()` is running.
 
+## Installation
+
+Install it from the Godot Asset Store / AssetLib, or copy the
+`addons/async_socket/` folder into your project.
+
+There is nothing to enable in **Project Settings > Plugins**: this is a runtime
+library, not an editor plugin. It registers the global classes `AsyncSocket` and
+`AsyncHttpServer`, which become available as soon as Godot imports the scripts.
+
+```text
+your_project/
+├── addons/
+│   └── async_socket/
+│       ├── async_socket.gd
+│       ├── async_http_server.gd
+│       ├── LICENSE
+│       └── README.md
+└── project.godot
+```
+
+## Repository layout
+
+```text
+addons/async_socket/   the library, and the only folder shipped to users
+examples/              runnable demos (development only)
+tests/                 headless test suites (development only)
+```
+
+The repository root is a regular Godot project so the examples and tests run
+directly. Release archives contain only `addons/`, thanks to the
+`export-ignore` rules in `.gitattributes`.
+
 ## TcpClient
 
 ```gdscript
@@ -385,3 +417,16 @@ Current counts: core **69**, HTTP **112**.
 Note: Godot's `HTTPRequest` does not complete correctly for bodyless 204/304
 responses without `Content-Length`; those are covered by the raw client. The
 server response follows the RFC (bodyless, no `Content-Length` for 204).
+
+## Packaging a release
+
+`.gitattributes` marks everything outside `addons/` as `export-ignore`, so
+`git archive` produces a clean, installable ZIP:
+
+```sh
+git archive --format=zip -o async_socket.zip HEAD
+```
+
+The archive contains `addons/async_socket/` only, which is exactly the layout
+the Asset Store expects for an addon.
+
