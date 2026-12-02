@@ -42,7 +42,7 @@ func _before_test() -> void:
 	await _pump(1)
 
 
-func _on_request(req: HttpRequest, res: HttpResponse) -> void:
+func _on_request(req: AsyncHttpServer.Request, res: AsyncHttpServer.Response) -> void:
 	match req.uri.path:
 		'/echo':
 			var body: Array = await req.body.get_text(65536, 5000)
@@ -69,7 +69,7 @@ func _on_request(req: HttpRequest, res: HttpResponse) -> void:
 			res.write('b'.to_utf8_buffer())
 			res.end()
 		'/sse':
-			var sse := SseStream.new(res)
+			var sse := AsyncHttpServer.SseStream.new(res)
 			if sse.start() != OK:
 				return
 			sse.send_event('one', 'message', '1')
@@ -86,7 +86,7 @@ func _on_request(req: HttpRequest, res: HttpResponse) -> void:
 			res.set_body_text('headers only')
 			res.send(200)
 		'/sse_delayed':
-			var sse := SseStream.new(res)
+			var sse := AsyncHttpServer.SseStream.new(res)
 			if sse.start() != OK:
 				return
 			sse.send_event('one', 'message', '1')
@@ -241,7 +241,7 @@ func _test_large() -> void:
 func _test_chunked_request() -> void:
 	var raw := await _raw_connect()
 	var client: AsyncSocket.TcpClient = raw['client']
-	var reader: HttpReader = raw['reader']
+	var reader: AsyncHttpServer.Reader = raw['reader']
 
 	var payload := (
 		'POST /echo HTTP/1.1\r\n'
@@ -264,7 +264,7 @@ func _test_chunked_request() -> void:
 func _test_pipelined() -> void:
 	var raw := await _raw_connect()
 	var client: AsyncSocket.TcpClient = raw['client']
-	var reader: HttpReader = raw['reader']
+	var reader: AsyncHttpServer.Reader = raw['reader']
 
 	var payload := (
 		'GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n'
@@ -285,7 +285,7 @@ func _test_pipelined() -> void:
 func _test_sse_incremental() -> void:
 	var raw := await _raw_connect()
 	var client: AsyncSocket.TcpClient = raw['client']
-	var reader: HttpReader = raw['reader']
+	var reader: AsyncHttpServer.Reader = raw['reader']
 
 	var request := _raw_request('GET', '/sse_delayed')
 	_check(await _raw_send(client, request), 'SSE request sent')
@@ -304,7 +304,7 @@ func _test_sse_incremental() -> void:
 func _test_headers_before_body() -> void:
 	var raw := await _raw_connect()
 	var client: AsyncSocket.TcpClient = raw['client']
-	var reader: HttpReader = raw['reader']
+	var reader: AsyncHttpServer.Reader = raw['reader']
 
 	var headers := (
 		'POST /headers_only HTTP/1.1\r\n'
@@ -326,7 +326,7 @@ func _test_headers_before_body() -> void:
 func _test_connection_close() -> void:
 	var raw := await _raw_connect()
 	var client: AsyncSocket.TcpClient = raw['client']
-	var reader: HttpReader = raw['reader']
+	var reader: AsyncHttpServer.Reader = raw['reader']
 
 	_check(await _raw_send(client, _raw_request('GET', '/close')), 'close request sent')
 
@@ -394,15 +394,15 @@ func _test_limits() -> void:
 
 
 func _test_header_validation() -> void:
-	var valid := Headers.new()
+	var valid := AsyncHttpServer.Headers.new()
 	valid.add('X-Test', 'ok')
 	_check(valid.validate() == OK, 'valid header passes validation')
 
-	var bad_name := Headers.new()
+	var bad_name := AsyncHttpServer.Headers.new()
 	bad_name.add('Bad Name', 'value')
 	_check(bad_name.validate() != OK, 'invalid header name fails validation')
 
-	var bad_value := Headers.new()
+	var bad_value := AsyncHttpServer.Headers.new()
 	bad_value.add('X-Test', 'bad\r\nInjected: yes')
 	_check(bad_value.validate() != OK, 'CRLF in header value fails validation')
 
@@ -428,7 +428,7 @@ func _test_no_body() -> void:
 func _raw_exchange(payload: String) -> Dictionary:
 	var raw := await _raw_connect()
 	var client: AsyncSocket.TcpClient = raw['client']
-	var reader: HttpReader = raw['reader']
+	var reader: AsyncHttpServer.Reader = raw['reader']
 
 	await _raw_send(client, payload.to_ascii_buffer())
 	return await _read_raw_response(reader)
@@ -521,7 +521,7 @@ func _raw_connect() -> Dictionary:
 	var error: int = await client.connect_to_host('127.0.0.1', _port, 2000)
 	_check(error == OK, 'raw client connected')
 
-	return {'client': client, 'reader': HttpReader.new(client)}
+	return {'client': client, 'reader': AsyncHttpServer.Reader.new(client)}
 
 
 func _raw_send(client: AsyncSocket.TcpClient, data: PackedByteArray) -> bool:
@@ -557,7 +557,7 @@ func _raw_request(
 	return data
 
 
-func _read_raw_headers(reader: HttpReader) -> Dictionary:
+func _read_raw_headers(reader: AsyncHttpServer.Reader) -> Dictionary:
 	var status_result := await reader.read_line(5000)
 	if status_result[0] != OK:
 		return {'error': status_result[0], 'status': 0, 'headers': PackedStringArray()}
@@ -571,7 +571,7 @@ func _read_raw_headers(reader: HttpReader) -> Dictionary:
 	var headers := PackedStringArray()
 
 	while true:
-		var line_result := await reader.read_line(5000)
+		var line_result: Array = await reader.read_line(5000)
 		if line_result[0] != OK:
 			return {'error': line_result[0], 'status': status, 'headers': headers}
 
@@ -583,7 +583,7 @@ func _read_raw_headers(reader: HttpReader) -> Dictionary:
 	return {'error': OK, 'status': status, 'headers': headers}
 
 
-func _read_raw_response(reader: HttpReader) -> Dictionary:
+func _read_raw_response(reader: AsyncHttpServer.Reader) -> Dictionary:
 	var head := await _read_raw_headers(reader)
 	if head['error'] != OK:
 		return {'error': head['error'], 'status': 0, 'headers': PackedStringArray(), 'body': PackedByteArray()}
@@ -599,7 +599,7 @@ func _read_raw_response(reader: HttpReader) -> Dictionary:
 	var body := PackedByteArray()
 
 	if has_length and content_length > 0:
-		var body_result := await reader.read_exact(content_length, 5000)
+		var body_result: Array = await reader.read_exact(content_length, 5000)
 		if body_result[0] != OK:
 			return {'error': body_result[0], 'status': head['status'], 'headers': head['headers'], 'body': body}
 		body = body_result[1]
@@ -607,7 +607,7 @@ func _read_raw_response(reader: HttpReader) -> Dictionary:
 	return {'error': OK, 'status': head['status'], 'headers': head['headers'], 'body': body}
 
 
-func _read_raw_until(reader: HttpReader, marker: PackedByteArray, timeout_ms: int) -> Dictionary:
+func _read_raw_until(reader: AsyncHttpServer.Reader, marker: PackedByteArray, timeout_ms: int) -> Dictionary:
 	var buffer := PackedByteArray()
 	var start := Time.get_ticks_msec()
 
@@ -615,7 +615,7 @@ func _read_raw_until(reader: HttpReader, marker: PackedByteArray, timeout_ms: in
 		if _find_bytes(buffer, marker) != -1:
 			return {'error': OK, 'data': buffer}
 
-		var result := await reader.read_some(4096, 100)
+		var result: Array = await reader.read_some(4096, 100)
 		if result[0] == ERR_TIMEOUT:
 			continue
 		if result[0] != OK:

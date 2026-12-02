@@ -145,15 +145,15 @@ func _process(_delta: float) -> void:
 `request_received(request, response)` is emitted after the headers are parsed,
 before the body is read.
 
-### HttpRequest
+### AsyncHttpServer.Request
 
 - `method: StringName`
-- `uri: Uri` (`uri.path`, `uri.query`, `uri.scheme`, ...)
+- `uri: AsyncHttpServer.Uri` (`uri.path`, `uri.query`, `uri.scheme`, ...)
 - `protocol: String`
-- `headers: Headers`
-- `body: HttpBody`
+- `headers: AsyncHttpServer.Headers`
+- `body: AsyncHttpServer.Body`
 
-### Headers
+### AsyncHttpServer.Headers
 
 Ordered and case-insensitive. Duplicates are preserved.
 
@@ -172,7 +172,7 @@ headers.validate()
 Header names and values are validated before responses are sent, rejecting
 CR/LF injection and malformed names.
 
-### HttpBody
+### AsyncHttpServer.Body
 
 ```gdscript
 await request.body.read_some(64 * 1024, 5000)
@@ -190,7 +190,7 @@ request.body.remaining # -1 for chunked
 the handler responds without consuming it, the connection closes after the
 response.
 
-### HttpResponse
+### AsyncHttpServer.Response
 
 ```gdscript
 response.set_body_text('hello')
@@ -214,10 +214,10 @@ response.end()
 - `HEAD` suppresses the body but keeps `Content-Length`.
 - `204` and `304` send no body and no `Content-Length`.
 
-### SseStream
+### AsyncHttpServer.SseStream
 
 ```gdscript
-var sse := SseStream.new(response)
+var sse := AsyncHttpServer.SseStream.new(response)
 sse.start()
 sse.send_event('hello', 'message', '1')
 sse.comment('ping')

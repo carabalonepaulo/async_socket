@@ -25,7 +25,7 @@ func _ready() -> void:
 	print('[http] listening on http://127.0.0.1:%d' % PORT)
 
 
-func _on_request(req: HttpRequest, res: HttpResponse) -> void:
+func _on_request(req: AsyncHttpServer.Request, res: AsyncHttpServer.Response) -> void:
 	match req.uri.path:
 		'/':
 			res.headers.set_value('content-type', 'text/plain; charset=utf-8')
@@ -75,7 +75,7 @@ func _on_request(req: HttpRequest, res: HttpResponse) -> void:
 			res.end()
 
 		'/sse':
-			var sse := SseStream.new(res)
+			var sse := AsyncHttpServer.SseStream.new(res)
 			if sse.start() != OK:
 				return
 			for i in 5:
@@ -103,7 +103,7 @@ func _on_request(req: HttpRequest, res: HttpResponse) -> void:
 			res.send(404)
 
 
-func _headers_text(req: HttpRequest) -> String:
+func _headers_text(req: AsyncHttpServer.Request) -> String:
 	var lines := PackedStringArray()
 	lines.append('method: %s' % req.method)
 	lines.append('path: %s' % req.uri.path)
