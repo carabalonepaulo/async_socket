@@ -91,8 +91,15 @@ func has_token(key: String, token: String) -> bool:
 
 func keys() -> PackedStringArray:
 	var result := PackedStringArray()
+	var seen := {}
+
 	for entry in _entries:
+		var lower := entry.key.to_lower()
+		if seen.has(lower):
+			continue
+		seen[lower] = true
 		result.append(entry.key)
+
 	return result
 
 

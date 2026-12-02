@@ -92,6 +92,27 @@ code:
 godot --headless --path . res://examples/echo.tscn
 ```
 
+## HTTP example
+
+`examples/http_server.tscn` is a self-contained HTTP server:
+
+```sh
+godot --path . res://examples/http_server.tscn
+```
+
+It listens on `127.0.0.1:8080` and exposes:
+
+- `GET /` — usage text
+- `GET /headers` — method, path, query and all headers
+- `POST /echo` — reads the body and echoes it
+- `POST /json` — reads JSON and returns it formatted
+- `GET /stream` — chunked streaming response
+- `GET /sse` — Server-Sent Events
+- `GET /big` — 1 MB response
+- `GET /close` — response with `Connection: close`
+
+Use any HTTP client to exercise the routes.
+
 ## Example
 
 ### Server
@@ -185,3 +206,5 @@ The suites share `tests/framework/test_runner.gd` and
 timeouts, concurrent reads, peer closes, `recv_some`, listener capacity,
 stop/restart and signal counts. The HTTP suite uses Godot's `HTTPRequest` node
 for GET, POST, JSON, duplicate headers, 404, streaming, SSE and large responses.
+Raw `TcpClient` cases cover chunked requests, pipelining, incremental SSE,
+headers-before-body and `Connection: close`.

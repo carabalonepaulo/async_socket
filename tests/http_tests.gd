@@ -14,6 +14,11 @@ func _run_all() -> void:
 	await _test('streaming response', _test_stream)
 	await _test('SSE response', _test_sse)
 	await _test('large response', _test_large)
+	await _test('chunked request', _test_chunked_request)
+	await _test('pipelined requests', _test_pipelined)
+	await _test('SSE incremental', _test_sse_incremental)
+	await _test('headers before body', _test_headers_before_body)
+	await _test('connection close', _test_connection_close)
 
 
 func _before_test() -> void:
@@ -66,6 +71,21 @@ func _on_request(req: HttpRequest, res: HttpResponse) -> void:
 			data.fill(65)
 			res.headers.set_value('content-type', 'application/octet-stream')
 			res.body = data
+			res.send(200)
+		'/headers_only':
+			res.set_body_text('headers only')
+			res.send(200)
+		'/sse_delayed':
+			var sse := SseStream.new(res)
+			if sse.start() != OK:
+				return
+			sse.send_event('one', 'message', '1')
+			await get_tree().create_timer(0.3).timeout
+			sse.send_event('two', 'message', '2')
+			sse.close()
+		'/close':
+			res.headers.set_value('connection', 'close')
+			res.set_body_text('bye')
 			res.send(200)
 		'/':
 			res.headers.set_value('content-type', 'text/plain')
@@ -183,3 +203,243 @@ func _test_large() -> void:
 	_check(result[0] == HTTPRequest.RESULT_SUCCESS, 'large result is success')
 	_check(result[1] == 200, 'large status is 200')
 	_check((result[3] as PackedByteArray).size() == 256 * 1024, 'large response body has full size')
+
+
+func _test_chunked_request() -> void:
+	var raw := await _raw_connect()
+	var client: AsyncSocket.TcpClient = raw['client']
+	var reader: HttpReader = raw['reader']
+
+	var payload := (
+		'POST /echo HTTP/1.1\r\n'
+		+ 'Host: 127.0.0.1\r\n'
+		+ 'Transfer-Encoding: chunked\r\n'
+		+ '\r\n'
+		+ '6\r\nhello \r\n'
+		+ '5\r\nworld\r\n'
+		+ '0\r\n\r\n'
+	)
+
+	_check(await _raw_send(client, payload.to_ascii_buffer()), 'chunked request sent')
+
+	var response := await _read_raw_response(reader)
+	_check(response['error'] == OK, 'chunked response received')
+	_check(response['status'] == 200, 'chunked request status is 200')
+	_check((response['body'] as PackedByteArray).get_string_from_utf8() == 'hello world', 'chunked request body was decoded')
+
+
+func _test_pipelined() -> void:
+	var raw := await _raw_connect()
+	var client: AsyncSocket.TcpClient = raw['client']
+	var reader: HttpReader = raw['reader']
+
+	var payload := (
+		'GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n'
+		+ 'GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n'
+	)
+
+	_check(await _raw_send(client, payload.to_ascii_buffer()), 'pipelined requests sent')
+
+	var first := await _read_raw_response(reader)
+	var second := await _read_raw_response(reader)
+
+	_check(first['error'] == OK and first['status'] == 200, 'first pipelined request succeeded')
+	_check(second['error'] == OK and second['status'] == 200, 'second pipelined request succeeded')
+	_check((first['body'] as PackedByteArray).get_string_from_utf8() == 'hello', 'first pipelined body is hello')
+	_check((second['body'] as PackedByteArray).get_string_from_utf8() == 'hello', 'second pipelined body is hello')
+
+
+func _test_sse_incremental() -> void:
+	var raw := await _raw_connect()
+	var client: AsyncSocket.TcpClient = raw['client']
+	var reader: HttpReader = raw['reader']
+
+	var request := _raw_request('GET', '/sse_delayed')
+	_check(await _raw_send(client, request), 'SSE request sent')
+
+	var head := await _read_raw_headers(reader)
+	_check(head['error'] == OK and head['status'] == 200, 'SSE headers received')
+
+	var first := await _read_raw_until(reader, 'data: one'.to_ascii_buffer(), 2000)
+	_check(first['error'] == OK, 'first SSE event arrived')
+	_check(_find_bytes(first['data'], 'data: two'.to_ascii_buffer()) == -1, 'second SSE event is still delayed')
+
+	var second := await _read_raw_until(reader, 'data: two'.to_ascii_buffer(), 2000)
+	_check(second['error'] == OK, 'second SSE event arrived')
+
+
+func _test_headers_before_body() -> void:
+	var raw := await _raw_connect()
+	var client: AsyncSocket.TcpClient = raw['client']
+	var reader: HttpReader = raw['reader']
+
+	var headers := (
+		'POST /headers_only HTTP/1.1\r\n'
+		+ 'Host: 127.0.0.1\r\n'
+		+ 'Content-Length: 5\r\n'
+		+ '\r\n'
+	)
+
+	_check(await _raw_send(client, headers.to_ascii_buffer()), 'headers-only request sent')
+
+	var response := await _read_raw_response(reader)
+	_check(response['error'] == OK and response['status'] == 200, 'response arrived before the body')
+	_check((response['body'] as PackedByteArray).get_string_from_utf8() == 'headers only', 'headers-only body is correct')
+
+	var closed := await _wait_until(func() -> bool: return client.state != AsyncSocket.TcpClient.State.CONNECTED)
+	_check(closed, 'connection closes when the request body is not consumed')
+
+
+func _test_connection_close() -> void:
+	var raw := await _raw_connect()
+	var client: AsyncSocket.TcpClient = raw['client']
+	var reader: HttpReader = raw['reader']
+
+	_check(await _raw_send(client, _raw_request('GET', '/close')), 'close request sent')
+
+	var response := await _read_raw_response(reader)
+	_check(response['error'] == OK and response['status'] == 200, 'close response received')
+	_check((response['body'] as PackedByteArray).get_string_from_utf8() == 'bye', 'close response body is correct')
+	_check(_response_has_header(response['headers'], 'connection', 'close'), 'Connection: close is present')
+
+	var closed := await _wait_until(func() -> bool: return client.state != AsyncSocket.TcpClient.State.CONNECTED)
+	_check(closed, 'server closes the connection')
+
+
+func _raw_connect() -> Dictionary:
+	var client := AsyncSocket.TcpClient.new()
+	_track(client)
+
+	var error: int = await client.connect_to_host('127.0.0.1', _port, 2000)
+	_check(error == OK, 'raw client connected')
+
+	return {'client': client, 'reader': HttpReader.new(client)}
+
+
+func _raw_send(client: AsyncSocket.TcpClient, data: PackedByteArray) -> bool:
+	var offset := 0
+
+	while offset < data.size():
+		var result: Array = client.send(data.slice(offset))
+		if result[0] != OK:
+			_check(false, 'raw send failed: %s' % error_string(result[0]))
+			return false
+
+		offset += result[1]
+		if result[1] == 0:
+			await _pump(1)
+
+	return true
+
+
+func _raw_request(
+	method: String,
+	path: String,
+	headers := PackedStringArray(),
+	body := PackedByteArray()
+) -> PackedByteArray:
+	var head := '%s %s HTTP/1.1\r\nHost: 127.0.0.1\r\n' % [method, path]
+
+	for header in headers:
+		head += header + '\r\n'
+	head += '\r\n'
+
+	var data := head.to_ascii_buffer()
+	data.append_array(body)
+	return data
+
+
+func _read_raw_headers(reader: HttpReader) -> Dictionary:
+	var status_result := await reader.read_line(5000)
+	if status_result[0] != OK:
+		return {'error': status_result[0], 'status': 0, 'headers': PackedStringArray()}
+
+	var status_line: String = status_result[1]
+	var parts := status_line.split(' ')
+	var status := 0
+	if parts.size() > 1:
+		status = parts[1].to_int()
+
+	var headers := PackedStringArray()
+
+	while true:
+		var line_result := await reader.read_line(5000)
+		if line_result[0] != OK:
+			return {'error': line_result[0], 'status': status, 'headers': headers}
+
+		var line: String = line_result[1]
+		if line.is_empty():
+			break
+		headers.append(line)
+
+	return {'error': OK, 'status': status, 'headers': headers}
+
+
+func _read_raw_response(reader: HttpReader) -> Dictionary:
+	var head := await _read_raw_headers(reader)
+	if head['error'] != OK:
+		return {'error': head['error'], 'status': 0, 'headers': PackedStringArray(), 'body': PackedByteArray()}
+
+	var content_length := 0
+	var has_length := false
+
+	for header in head['headers']:
+		if header.to_lower().begins_with('content-length:'):
+			content_length = header.substr(15).strip_edges().to_int()
+			has_length = true
+
+	var body := PackedByteArray()
+
+	if has_length and content_length > 0:
+		var body_result := await reader.read_exact(content_length, 5000)
+		if body_result[0] != OK:
+			return {'error': body_result[0], 'status': head['status'], 'headers': head['headers'], 'body': body}
+		body = body_result[1]
+
+	return {'error': OK, 'status': head['status'], 'headers': head['headers'], 'body': body}
+
+
+func _read_raw_until(reader: HttpReader, marker: PackedByteArray, timeout_ms: int) -> Dictionary:
+	var buffer := PackedByteArray()
+	var start := Time.get_ticks_msec()
+
+	while Time.get_ticks_msec() - start < timeout_ms:
+		if _find_bytes(buffer, marker) != -1:
+			return {'error': OK, 'data': buffer}
+
+		var result := await reader.read_some(4096, 100)
+		if result[0] == ERR_TIMEOUT:
+			continue
+		if result[0] != OK:
+			return {'error': result[0], 'data': buffer}
+
+		buffer.append_array(result[1])
+
+	return {'error': ERR_TIMEOUT, 'data': buffer}
+
+
+func _find_bytes(haystack: PackedByteArray, needle: PackedByteArray) -> int:
+	if needle.is_empty():
+		return 0
+	if haystack.size() < needle.size():
+		return -1
+
+	for i in range(haystack.size() - needle.size() + 1):
+		var matched := true
+		for j in needle.size():
+			if haystack[i + j] != needle[j]:
+				matched = false
+				break
+		if matched:
+			return i
+
+	return -1
+
+
+func _response_has_header(headers: PackedStringArray, name: String, token: String) -> bool:
+	var prefix := name.to_lower() + ':'
+	for header in headers:
+		var lower := header.to_lower()
+		if lower.begins_with(prefix) and lower.find(token) != -1:
+			return true
+	return false
