@@ -6,4 +6,4 @@ var method: StringName
 var headers := Headers.new()
 var protocol: String
 var uri: Uri
-var body: PackedByteArray
+var body: HttpBody

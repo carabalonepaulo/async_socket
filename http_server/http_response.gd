@@ -4,6 +4,7 @@ extends RefCounted
 
 signal before_send
 signal after_send
+signal finished
 
 
 const CRLF := "\r\n"
@@ -79,6 +80,7 @@ const STATUS := {
 
 var headers := Headers.new()
 var body: String
+var sent := false
 
 var _client: AsyncSocket.TcpClient
 
@@ -88,6 +90,10 @@ func _init(client: AsyncSocket.TcpClient) -> void:
 
 
 func send(code := 200) -> void:
+	if sent:
+		return
+	sent = true
+
 	emit_signal("before_send")
 
 	var lines := PackedStringArray()
@@ -107,8 +113,18 @@ func send(code := 200) -> void:
 		_client.send(body.to_ascii_buffer())
 
 	emit_signal("after_send")
+	finished.emit()
 
 
 func send_status(code: int) -> void:
 	var buff := "HTTP/1.1 %d %s%s%s" % [code, STATUS.get(code, "Unknown"), CRLF, CRLF]
+
+	if code == 100:
+		_client.send(buff.to_ascii_buffer())
+		return
+
+	if sent:
+		return
+	sent = true
 	_client.send(buff.to_ascii_buffer())
+	finished.emit()

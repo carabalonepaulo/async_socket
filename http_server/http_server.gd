@@ -102,12 +102,6 @@ func _handle_request(client: AsyncSocket.TcpClient) -> bool:
 			response.send_status(431)
 			return false
 
-	if request.method == 'POST' and request.headers.has('expect'):
-		if request.headers.get_value('expect').find('100-continue') != -1:
-			response.send_status(100)
-		else:
-			response.send_status(417)
-
 	var content_lengths := request.headers.get_all('content-length')
 	if content_lengths.size() > 1:
 		response.send_status(400)
@@ -119,69 +113,48 @@ func _handle_request(client: AsyncSocket.TcpClient) -> bool:
 		response.send_status(400)
 		return false
 
-	if content_lengths.size() == 1:
+	if request.headers.has('transfer-encoding') and not chunked:
+		response.send_status(501)
+		return false
+
+	var framing := HttpBody.Framing.NONE
+	var content_length := 0
+
+	if chunked:
+		framing = HttpBody.Framing.CHUNKED
+	elif content_lengths.size() == 1:
 		var raw_length := content_lengths[0]
 		if not raw_length.is_valid_int():
 			response.send_status(400)
 			return false
 
-		var content_length: int = raw_length.to_int()
-		if content_length > MAX_BODY:
+		content_length = raw_length.to_int()
+		if content_length < 0 or content_length > MAX_BODY:
 			response.send_status(413)
 			return false
+		framing = HttpBody.Framing.CONTENT_LENGTH
 
-		result = await client.recv(content_length)
-		if result[0] != OK:
-			response.send_status(400)
+	request.body = HttpBody.new(client, framing, content_length, MAX_BODY)
+
+	if request.headers.has('expect'):
+		if request.headers.get_value('expect').find('100-continue') == -1:
+			response.send_status(417)
 			return false
-		request.body = result[1]
-	elif chunked:
-		request.body = PackedByteArray()
+		response.send_status(100)
 
-		while true:
-			result = await _read_line(client)
-			if result[0] != OK:
-				response.send_status(400)
-				return false
-
-			var size_line: String = result[1].get_string_from_ascii().strip_edges()
-			var size_text: String = size_line.split(';', true, 1)[0]
-			var chunk_size: int = size_text.hex_to_int()
-
-			if chunk_size == 0:
-				# Consume trailer headers.
-				while true:
-					result = await _read_line(client)
-					if result[0] != OK:
-						response.send_status(400)
-						return false
-					if result[1].get_string_from_ascii() == CRLF:
-						break
-				break
-
-			result = await client.recv(chunk_size)
-			if result[0] != OK:
-				response.send_status(400)
-				return false
-			request.body.append_array(result[1])
-
-			if request.body.size() > MAX_BODY:
-				response.send_status(413)
-				return false
-
-			result = await client.recv(2)
-			if result[0] != OK:
-				response.send_status(400)
-				return false
-
-			if result[1].get_string_from_ascii() != CRLF:
-				response.send_status(400)
-				return false
-	elif request.method == 'POST':
-		response.send_status(411)
+	if get_signal_connection_list(&'request_received').is_empty():
+		response.send(404)
 		return false
 
 	request_received.emit(request, response)
+	if not response.sent:
+		await response.finished
+
+	if not request.body.is_complete():
+		return false
+
+	if response.headers.has_token('connection', 'close'):
+		return false
 
 	var keep_alive := request.protocol == '1.1'
 	if request.headers.has_token('connection', 'close'):
