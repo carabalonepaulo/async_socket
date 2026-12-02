@@ -2,7 +2,7 @@
 
 Single-threaded, poll-driven TCP/TLS sockets for Godot 4.7.
 
-No threads, no blocking calls. You call `poll()` from your normal game loop;
+No blocking calls. You call `poll()` from your normal game loop;
 the game keeps running while connections, reads and writes progress. Async
 functions only advance while `poll()` is running.
 
@@ -10,10 +10,6 @@ functions only advance while `poll()` is running.
 
 Install it from the Godot Asset Store / AssetLib, or copy the
 `addons/async_socket/` folder into your project.
-
-There is nothing to enable in **Project Settings > Plugins**: this is a runtime
-library, not an editor plugin. It registers the global classes `AsyncSocket` and
-`AsyncHttpServer`, which become available as soon as Godot imports the scripts.
 
 ```text
 your_project/
@@ -117,9 +113,6 @@ signal client_disconnected(client: TcpClient)
 
 The listener owns and polls its clients. Do not call `poll()` on a client that
 came from `client_connected`.
-
-There is no hard connection cap. `capacity` reports the number of allocated
-slots and grows on demand; disconnected slots are reused through a free list.
 
 `stop()` closes all clients and releases their slots. `client_disconnected`
 signals are delivered by subsequent `poll()` calls.
@@ -431,4 +424,3 @@ git archive --format=zip -o async_socket.zip HEAD
 
 The archive contains `addons/async_socket/` only, which is exactly the layout
 the Asset Store expects for an addon.
-
