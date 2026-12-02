@@ -1,160 +1,520 @@
 class_name AsyncSocket
 extends Object
-## The AsyncSocket namespace provides asynchronous, single-threaded TCP networking functionality.
+## Asynchronous, single-threaded TCP sockets driven by poll().
+##
+## Nothing here uses threads or blocking calls. Call [method TcpListener.poll]
+## or [method TcpClient.poll] from your main loop. Async functions only advance
+## while poll() is running.
 
 
 class TcpClient extends RefCounted:
     signal connected
     signal disconnected
 
+    enum State { CLOSED, CONNECTING, CONNECTED, CLOSING, ERROR }
+
+    signal _connect_done(error: Error)
+    signal _recv_done(result: Array)
+
+    var is_connected_to_host: bool:
+        get: return _state == State.CONNECTED
+
+    var state: int:
+        get: return _state
+
+    var peer_address: String:
+        get:
+            if _state != State.CONNECTED or _stream == null:
+                return ''
+            return _stream.get_connected_host()
+
+    var peer_port: int:
+        get:
+            if _state != State.CONNECTED or _stream == null:
+                return 0
+            return _stream.get_connected_port()
 
     var _stream: StreamPeerTCP
-    var _connected: bool
-    var _expecting := -1
-    var _internal: Internal
+    var _state := State.CLOSED
+    var _connected_emitted := false
+    var _disconnected_emitted := false
+
+    var _connecting := false
+    var _connect_timeout_ms := -1
+    var _connect_started_ms := -1
+
+    var _recv_pending := false
+    var _recv_some := false
+    var _recv_size := 0
+    var _recv_timeout_ms := -1
+    var _recv_started_ms := -1
 
 
-    ## Create a TcpClient from a StreamPeerTCP.
+    func _init() -> void:
+        _stream = StreamPeerTCP.new()
+
+
+    ## Wraps an already connected [StreamPeerTCP].
+    ## Returns null if the stream is not connected.
     static func from_stream(stream: StreamPeerTCP) -> TcpClient:
+        if stream == null:
+            return null
+
+        if stream.get_status() != StreamPeerTCP.Status.STATUS_CONNECTED:
+            stream.disconnect_from_host()
+            return null
+
         stream.set_no_delay(true)
 
         var client := TcpClient.new()
         client._stream = stream
-        client._connected = true
+        client._state = State.CONNECTED
+        client._connected_emitted = true
         return client
 
 
-    func _init():
+    ## Connects to [param host]:[param port].
+    ## Returns after poll() reports success, failure or timeout.
+    ## A timeout of -1 disables the timeout.
+    func connect_to_host(host: String, port: int, timeout_ms: int = 5000) -> Error:
+        if _state == State.CONNECTING or _state == State.CONNECTED or _state == State.CLOSING:
+            return ERR_ALREADY_IN_USE
+        if _recv_pending:
+            return ERR_BUSY
+
         _stream = StreamPeerTCP.new()
-        _internal = Internal.new()
+        _state = State.CONNECTING
+        _connected_emitted = false
+        _disconnected_emitted = false
+        _connecting = true
+        _connect_timeout_ms = timeout_ms
+        _connect_started_ms = -1
+        _recv_pending = false
+        _recv_started_ms = -1
+
+        var error := _stream.connect_to_host(host, port)
+        if error != OK:
+            _state = State.ERROR
+            _connecting = false
+            return error
+
+        return await _connect_done
 
 
-    ## Connects to a host at the specified address and port.
-    ## [codeblock]
-    ## var client := AsyncSocket.TcpClient.new()
-    ## if await client.connect_to_host('127.0.0.1', 5000) != OK:
-    ##     print('failed to connect')
-    ## [/codeblock]
-    func connect_to_host(host: String, port: int) -> Error:
-        var result := _stream.connect_to_host(host, port)
-        if result == OK:
-            await connected
-            _stream.set_no_delay(true)
+    ## Requests a disconnect. [signal disconnected] is emitted by the next
+    ## poll(). This call does not wait for it.
+    func disconnect_from_host() -> Error:
+        if _state == State.CLOSED or _state == State.CLOSING:
+            return OK
+
+        _state = State.CLOSING
+        if _stream != null:
+            _stream.disconnect_from_host()
+        return OK
+
+
+    ## Sends as much of [param buffer] as possible right now.
+    ## Returns [code][Error, bytes_written][/code]. Partial sends are normal;
+    ## retry the rest later. [code]ERR_BUSY[/code] means the socket is not
+    ## writable at this moment.
+    func send(buffer: PackedByteArray) -> Array:
+        if _state != State.CONNECTED:
+            return [ERR_UNAVAILABLE, 0]
+        if buffer.is_empty():
+            return [OK, 0]
+
+        var result := _stream.put_partial_data(buffer)
+        if result[0] != OK and result[0] != ERR_BUSY:
+            _state = State.ERROR
+            if _stream != null:
+                _stream.disconnect_from_host()
         return result
 
 
-    ## Disconnects from the host.
-    ## [codeblock]await client.disconnect_from_host()[/codeblock]
-    func disconnect_from_host() -> void:
-        _stream.disconnect_from_host()
-        await disconnected
+    ## Waits for exactly [param size] bytes.
+    ## Returns [code][OK, PackedByteArray][/code] or [code][error, null][/code].
+    ## A timeout of -1 disables the timeout.
+    func recv(size: int, timeout_ms: int = -1) -> Array:
+        if size < 0:
+            return [ERR_INVALID_PARAMETER, null]
+        if size == 0:
+            return [OK, PackedByteArray()]
+        if _state != State.CONNECTED:
+            return [ERR_UNAVAILABLE, null]
+        if _recv_pending:
+            return [ERR_BUSY, null]
+
+        _recv_pending = true
+        _recv_some = false
+        _recv_size = size
+        _recv_timeout_ms = timeout_ms
+        _recv_started_ms = -1
+        return await _recv_done
 
 
-    ## Sends a buffer of data to the connected host.
-    func send(buf: PackedByteArray) -> Error:
-        var result := _stream.put_partial_data(buf)
-        if result[0] != OK:
-            disconnect_from_host()
-        return result[0]
+    ## Waits for at least one byte, up to [param max_size].
+    ## Returns [code][OK, PackedByteArray][/code] or [code][error, null][/code].
+    ## A timeout of -1 disables the timeout.
+    func recv_some(max_size: int, timeout_ms: int = -1) -> Array:
+        if max_size < 0:
+            return [ERR_INVALID_PARAMETER, null]
+        if max_size == 0:
+            return [OK, PackedByteArray()]
+        if _state != State.CONNECTED:
+            return [ERR_UNAVAILABLE, null]
+        if _recv_pending:
+            return [ERR_BUSY, null]
+
+        _recv_pending = true
+        _recv_some = true
+        _recv_size = max_size
+        _recv_timeout_ms = timeout_ms
+        _recv_started_ms = -1
+        return await _recv_done
 
 
-    ## Receives data from the connected host.
-    ## [codeblock]await client.recv(10)[/codeblock]
-    func recv(size: int) -> Array:
-        # Calling client.recv multiple times without await.
-        if _expecting != -1:
-            return [FAILED]
+    ## Advances this client by at most [param budget_ms] milliseconds.
+    ## A budget of 0 performs a single non-blocking pass.
+    func poll(budget_ms: int = 0) -> void:
+        var start := Time.get_ticks_msec()
 
-        _expecting = size
-        return [OK, await _internal.done]
+        while true:
+            var now := Time.get_ticks_msec()
+            var elapsed := now - start
+
+            if budget_ms > 0 and elapsed >= budget_ms:
+                return
+
+            var remaining := 0 if budget_ms <= 0 else budget_ms - elapsed
+            if not _poll(now, remaining):
+                return
+
+            if budget_ms <= 0:
+                return
 
 
-    ## Polls the TCP stream for updates on connection status and received data.
-    func poll() -> void:
+    ## One processing pass. Returns true when more immediate work may exist.
+    ## [param now_ms] is injectable so tests can control timeouts.
+    func _poll(now_ms: int, _budget_ms: int = 0) -> bool:
+        match _state:
+            State.CONNECTING:
+                return _poll_connecting(now_ms)
+            State.CONNECTED:
+                return _poll_connected(now_ms)
+            State.CLOSING:
+                return _poll_closing()
+            State.ERROR:
+                return _poll_error()
+            _:
+                return false
+
+
+    func _poll_connecting(now_ms: int) -> bool:
         _stream.poll()
         var status := _stream.get_status()
 
-        match status:
-            StreamPeerTCP.Status.STATUS_CONNECTED:
-                if not _connected:
-                    _connected = true
-                    connected.emit()
-                if _expecting != -1 and _stream.get_available_bytes() >= _expecting:
-                    var result := _stream.get_partial_data(_expecting)
-                    if result[0] != OK:
-                        disconnect_from_host()
-                        return
+        if status == StreamPeerTCP.Status.STATUS_CONNECTED:
+            _stream.set_no_delay(true)
+            _state = State.CONNECTED
+            _connected_emitted = true
+            _connecting = false
+            _connect_started_ms = -1
+            connected.emit()
+            _connect_done.emit(OK)
+            return true
 
-                    _expecting = -1
-                    _internal.done.emit(result[1])
-            StreamPeerTCP.Status.STATUS_NONE, StreamPeerTCP.Status.STATUS_ERROR:
-                if _connected:
-                    _connected = false
-                    disconnected.emit()
+        if status == StreamPeerTCP.Status.STATUS_NONE or status == StreamPeerTCP.Status.STATUS_ERROR:
+            _stream.disconnect_from_host()
+            _state = State.ERROR
+            _connecting = false
+            _connect_started_ms = -1
+            _connect_done.emit(ERR_CANT_CONNECT)
+            return true
+
+        if _connect_started_ms < 0:
+            _connect_started_ms = now_ms
+
+        if _connect_timeout_ms >= 0 and now_ms - _connect_started_ms >= _connect_timeout_ms:
+            _stream.disconnect_from_host()
+            _state = State.ERROR
+            _connecting = false
+            _connect_started_ms = -1
+            _connect_done.emit(ERR_TIMEOUT)
+            return true
+
+        return false
+
+
+    func _poll_connected(now_ms: int) -> bool:
+        _stream.poll()
+        var status := _stream.get_status()
+        var closed := status == StreamPeerTCP.Status.STATUS_NONE or status == StreamPeerTCP.Status.STATUS_ERROR
+        var close_state := State.CLOSED if status == StreamPeerTCP.Status.STATUS_NONE else State.ERROR
+        var available := 0
+        if status == StreamPeerTCP.Status.STATUS_CONNECTED:
+            available = _stream.get_available_bytes()
+
+        if _recv_pending:
+            if _recv_started_ms < 0:
+                _recv_started_ms = now_ms
+
+            if _recv_some:
+                if available > 0:
+                    var amount := mini(available, _recv_size)
+                    var result := _stream.get_partial_data(amount)
+                    if result[0] != OK:
+                        _fail_connection(result[0], State.ERROR)
+                        return true
+                    _complete_recv(result)
+                    return true
+            elif available >= _recv_size:
+                var result := _stream.get_partial_data(_recv_size)
+                if result[0] != OK:
+                    _fail_connection(result[0], State.ERROR)
+                    return true
+                _complete_recv(result)
+                return true
+
+            if closed:
+                _fail_connection(ERR_CONNECTION_ERROR, close_state)
+                return true
+
+            if _recv_timeout_ms >= 0 and now_ms - _recv_started_ms >= _recv_timeout_ms:
+                _fail_recv(ERR_TIMEOUT)
+                return true
+
+            return false
+
+        if closed:
+            _fail_connection(ERR_CONNECTION_ERROR, close_state)
+            return true
+
+        return false
+
+
+    func _poll_closing() -> bool:
+        if _connecting:
+            _connecting = false
+            _connect_started_ms = -1
+            _connect_done.emit(ERR_CONNECTION_ERROR)
+
+        _fail_recv(ERR_UNAVAILABLE)
+
+        if _stream != null:
+            _stream.disconnect_from_host()
+
+        _state = State.CLOSED
+
+        if _connected_emitted and not _disconnected_emitted:
+            _disconnected_emitted = true
+            disconnected.emit()
+
+        return true
+
+
+    func _poll_error() -> bool:
+        var did_work := false
+
+        if _connecting:
+            _connecting = false
+            _connect_started_ms = -1
+            _connect_done.emit(ERR_CONNECTION_ERROR)
+            did_work = true
+
+        if _recv_pending:
+            _fail_recv(ERR_CONNECTION_ERROR)
+            did_work = true
+
+        if _connected_emitted and not _disconnected_emitted:
+            _disconnected_emitted = true
+            disconnected.emit()
+            did_work = true
+
+        return did_work
+
+
+    func _complete_recv(result: Array) -> void:
+        _recv_pending = false
+        _recv_started_ms = -1
+        _recv_done.emit(result)
+
+
+    func _fail_recv(error: Error) -> void:
+        if not _recv_pending:
+            return
+        _complete_recv([error, null])
+
+
+    func _fail_connection(error: Error, new_state: int = State.ERROR) -> void:
+        if _state != State.CONNECTED:
+            return
+
+        _state = new_state
+        if _stream != null:
+            _stream.disconnect_from_host()
+
+        _fail_recv(error)
+
+        if _connected_emitted and not _disconnected_emitted:
+            _disconnected_emitted = true
+            disconnected.emit()
 
 
 class TcpListener extends RefCounted:
     signal client_connected(client: TcpClient)
     signal client_disconnected(client: TcpClient)
 
+    var is_listening: bool:
+        get: return _listener != null
+
+    var client_count: int:
+        get: return _cap - _free_indices.size()
+
+    var host: String:
+        get: return _host
+
+    var port: int:
+        get: return _port
+
+    var capacity: int:
+        get: return _cap
 
     var _listener: TCPServer
     var _host: String
     var _port: int
+    var _cap: int
     var _clients: Array
+    var _free_indices: Array
+    var _pending_closed: Array
 
 
     func _init(host: String, port: int, cap: int) -> void:
         _host = host
         _port = port
+        _cap = maxi(cap, 0)
         _clients = []
-        _clients.resize(cap)
+        _clients.resize(_cap)
+        _free_indices = []
+        for i in range(_cap - 1, -1, -1):
+            _free_indices.append(i)
+        _pending_closed = []
 
 
-    ## Starts listening for incoming TCP connections on the specified host and port.
+    ## Starts listening. Calling it while already listening is a no-op.
     func start() -> Error:
-        _listener = TCPServer.new()
-        return _listener.listen(_port, _host)
+        if _listener != null:
+            return OK
+
+        var listener := TCPServer.new()
+        var error := listener.listen(_port, _host)
+        if error != OK:
+            return error
+
+        _listener = listener
+        return OK
 
 
-    ## Stops listening for incoming TCP connections.
+    ## Stops listening and closes every client. Disconnect signals are emitted
+    ## by subsequent poll() calls.
     func stop() -> void:
+        if _listener != null:
+            _listener.stop()
+            _listener = null
+
         for i in _clients.size():
-            if _clients[i] == null:
+            var client: TcpClient = _clients[i]
+            if client == null:
                 continue
-            _clients[i].disconnect_from_host()
             _clients[i] = null
-        _listener.stop()
-        _listener = null
+            _free_indices.append(i)
+            _pending_closed.append(client)
+            client.disconnect_from_host()
 
 
-    func poll() -> void:
-        if _listener == null:
-            return
+    ## Advances the listener and all of its clients by at most [param budget_ms]
+    ## milliseconds. A budget of 0 performs a single non-blocking pass.
+    func poll(budget_ms: int = 0) -> void:
+        var start := Time.get_ticks_msec()
 
-        if _listener.is_connection_available():
-            _accept_conn()
+        while true:
+            var now := Time.get_ticks_msec()
+            var elapsed := now - start
+
+            if budget_ms > 0 and elapsed >= budget_ms:
+                return
+
+            var remaining := 0 if budget_ms <= 0 else budget_ms - elapsed
+            if not _poll(now, remaining):
+                return
+
+            if budget_ms <= 0:
+                return
+
+
+    func _poll(now_ms: int, budget_ms: int = 0) -> bool:
+        var did_work := false
+        var deadline := -1
+        if budget_ms > 0:
+            deadline = Time.get_ticks_msec() + budget_ms
+
+        if _listener != null:
+            while _listener.is_connection_available():
+                _accept_conn()
+                did_work = true
+                if deadline != -1 and Time.get_ticks_msec() >= deadline:
+                    return true
 
         for i in _clients.size():
-            if _clients[i] != null:
-                _clients[i].poll()
+            var client: TcpClient = _clients[i]
+            if client == null:
+                continue
+
+            if client._poll(now_ms, 0):
+                did_work = true
+
+            if _clients[i] == client:
+                var state := client.state
+                if state == TcpClient.State.CLOSED or state == TcpClient.State.ERROR:
+                    _clients[i] = null
+                    _free_indices.append(i)
+                    client_disconnected.emit(client)
+                    did_work = true
+
+            if deadline != -1 and Time.get_ticks_msec() >= deadline:
+                return true
+
+        if not _pending_closed.is_empty():
+            did_work = true
+            _flush_pending_closed(now_ms)
+
+        return did_work
 
 
     func _accept_conn() -> void:
         var stream := _listener.take_connection()
-        var idx := _clients.find(null)
-        if idx == -1:
+        if stream == null:
+            return
+
+        if _free_indices.is_empty():
             stream.disconnect_from_host()
             return
 
+        var idx: int = _free_indices.pop_back()
         var client := TcpClient.from_stream(stream)
-        client.disconnected.connect(func() -> void:
-            _clients[idx] = null
-            client_disconnected.emit(client))
+        if client == null:
+            _free_indices.push_back(idx)
+            return
 
         _clients[idx] = client
         client_connected.emit(client)
 
 
-class Internal extends Object:
-    signal done(something: Variant)
+    func _flush_pending_closed(now_ms: int) -> void:
+        var pending := _pending_closed
+        _pending_closed = []
+
+        for client in pending:
+            if client == null:
+                continue
+            client._poll(now_ms, 0)
+            client_disconnected.emit(client)
