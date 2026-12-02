@@ -1,34 +1,7 @@
-extends Node
-
-
-var _targets: Array = []
-var _failures := 0
-var _checks := 0
-var _current := ''
-
-
-func _ready() -> void:
-	randomize()
-	await _run_all()
-
-
-func _process(_delta: float) -> void:
-	for i in _targets.size():
-		if i >= _targets.size():
-			break
-		var target = _targets[i]
-		if is_instance_valid(target):
-			target.poll(0)
+extends TestRunner
 
 
 func _run_all() -> void:
-	var watchdog := get_tree().create_timer(20.0)
-	var on_timeout := func() -> void:
-		push_error('TESTS TIMED OUT')
-		print('TESTS TIMED OUT')
-		get_tree().quit(2)
-	watchdog.timeout.connect(on_timeout)
-
 	await _test('connect refused', _test_connect_refused)
 	await _test('echo and signals', _test_echo)
 	await _test('peer close during recv', _test_peer_close_during_recv)
@@ -42,34 +15,11 @@ func _run_all() -> void:
 	await _test('listener capacity', _test_listener_capacity)
 	await _test('idle poll budget', _test_idle_poll_budget)
 
-	watchdog.timeout.disconnect(on_timeout)
-
-	print('')
-	print('checks: %d, failures: %d' % [_checks, _failures])
-	get_tree().quit(1 if _failures > 0 else 0)
-
-
-func _test(name: String, fn: Callable) -> void:
-	_current = name
-	print('--- %s' % name)
-	await fn.call()
-	await _cleanup()
-
 
 func _cleanup() -> void:
 	for target in _targets:
 		_disconnect_public_signals(target)
-
-	for target in _targets:
-		if target is AsyncSocket.TcpClient:
-			target.disconnect_from_host()
-		elif target is AsyncSocket.TcpListener:
-			target.stop()
-
-	await get_tree().process_frame
-	await get_tree().process_frame
-	_targets.clear()
-	await get_tree().process_frame
+	await super._cleanup()
 
 
 func _disconnect_public_signals(target: Variant) -> void:
@@ -86,57 +36,12 @@ func _disconnect_signal(target: Object, signal_name: StringName) -> void:
 		target.disconnect(signal_name, connection.callable)
 
 
-func _check(condition: bool, message: String) -> void:
-	_checks += 1
-	if condition:
-		print('  ok: %s' % message)
-	else:
-		_failures += 1
-		print('  FAIL: %s' % message)
-		push_error('FAIL [%s]: %s' % [_current, message])
-
-
-func _track(target: Variant) -> Variant:
-	_targets.append(target)
-	return target
-
-
-func _untrack(target: Variant) -> void:
-	_targets.erase(target)
-
-
-func _wait_until(predicate: Callable, timeout_ms: int = 1000) -> bool:
-	var start := Time.get_ticks_msec()
-	while Time.get_ticks_msec() - start < timeout_ms:
-		if predicate.call():
-			return true
-		await get_tree().process_frame
-	return predicate.call()
-
-
 func _make_server(cap: int = 8) -> AsyncSocket.TcpListener:
-	var base := randi_range(20000, 40000)
-	for i in 50:
-		var port := base + i
-		if port > 60000:
-			port = 20000 + (port % 40000)
-		var server := AsyncSocket.TcpListener.new('127.0.0.1', port, cap)
-		if server.start() == OK:
-			return server
-	return null
+	return TestNet.start_listener(cap)
 
 
 func _closed_port() -> int:
-	var base := randi_range(41000, 45000)
-	for i in 50:
-		var port := base + i
-		if port > 60000:
-			port = 41000 + (port % 19000)
-		var probe := TCPServer.new()
-		if probe.listen(port, '127.0.0.1') == OK:
-			probe.stop()
-			return port
-	return 45999
+	return TestNet.free_port()
 
 
 func _start_recv(client: AsyncSocket.TcpClient, out: Dictionary, timeout_ms: int = 1000) -> void:

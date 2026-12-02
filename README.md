@@ -168,9 +168,20 @@ immediately.
 
 ## Tests
 
+Core sockets:
+
 ```sh
 godot --headless --path . res://tests/test_runner.tscn
 ```
 
-The suite covers connect failures, echo, timeouts, concurrent reads, peer
-closes, `recv_some`, listener capacity, stop/restart and signal counts.
+HTTP server:
+
+```sh
+godot --headless --path . res://tests/http_test_runner.tscn
+```
+
+The suites share `tests/framework/test_runner.gd` and
+`tests/framework/test_net.gd`. The core suite covers connect failures, echo,
+timeouts, concurrent reads, peer closes, `recv_some`, listener capacity,
+stop/restart and signal counts. The HTTP suite uses Godot's `HTTPRequest` node
+for GET, POST, JSON, duplicate headers, 404, streaming, SSE and large responses.
