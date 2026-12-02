@@ -370,18 +370,14 @@ class Body extends RefCounted:
 				return [OK, PackedByteArray()]
 
 
-	## Reads the remaining body, up to max_bytes (or the server limit).
+	## Reads the remaining body, up to the server body limit.
+	## [param timeout_ms] defaults to the server request timeout.
 	## Returns [Error, PackedByteArray?].
-	func read_all(max_bytes: int = -1, timeout_ms: int = -1) -> Array:
-		var limit := _max_body if max_bytes < 0 else mini(max_bytes, _max_body)
+	func read_all(timeout_ms: int = -1) -> Array:
 		var output := PackedByteArray()
 
 		while not _complete:
-			var room := limit - output.size()
-			if room <= 0:
-				return [ERR_OUT_OF_MEMORY, null]
-
-			var result := await read_some(mini(room, READ_CHUNK), timeout_ms)
+			var result := await read_some(READ_CHUNK, timeout_ms)
 			if result[0] != OK:
 				return result
 			output.append_array(result[1])
@@ -399,18 +395,20 @@ class Body extends RefCounted:
 
 
 	## Reads the remaining body and decodes it as UTF-8.
+	## [param timeout_ms] defaults to the server request timeout.
 	## Returns [Error, String?].
-	func get_text(max_bytes: int = -1, timeout_ms: int = -1) -> Array:
-		var result := await read_all(max_bytes, timeout_ms)
+	func get_text(timeout_ms: int = -1) -> Array:
+		var result := await read_all(timeout_ms)
 		if result[0] != OK:
 			return [result[0], null]
 		return [OK, (result[1] as PackedByteArray).get_string_from_utf8()]
 
 
 	## Reads the remaining body and parses it as JSON.
+	## [param timeout_ms] defaults to the server request timeout.
 	## Returns [Error, Variant]; on parse failure the value is null.
-	func get_json(max_bytes: int = -1, timeout_ms: int = -1) -> Array:
-		var text_result := await get_text(max_bytes, timeout_ms)
+	func get_json(timeout_ms: int = -1) -> Array:
+		var text_result := await get_text(timeout_ms)
 		if text_result[0] != OK:
 			return [text_result[0], null]
 

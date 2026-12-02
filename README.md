@@ -210,18 +210,20 @@ CR/LF injection and malformed names.
 
 ```gdscript
 await request.body.read_some(64 * 1024, 5000)
-await request.body.read_all(1_048_576, 5000)
+await request.body.read_all(5000)
 await request.body.discard(5000)
-await request.body.get_text(1_048_576, 5000)
-await request.body.get_json(1_048_576, 5000)
+await request.body.get_text(5000)
+await request.body.get_json(5000)
 request.body.is_complete()
 request.body.framing   # NONE, CONTENT_LENGTH, CHUNKED
 request.body.remaining # -1 for chunked
 ```
 
-`read_*` and the helpers return `[Error, PackedByteArray/String/Variant?]`.
-`-1` uses the server request timeout. The server never pre-reads the body. If
-the handler responds without consuming it, the connection closes after the
+`read_some()` takes a max chunk size; every other helper takes only an optional
+timeout, and the server body limit already caps the total. Timeout `-1` uses the
+server request timeout. All of them return
+`[Error, PackedByteArray/String/Variant?]`. The server never pre-reads the body.
+If the handler responds without consuming it, the connection closes after the
 response.
 
 ### AsyncHttpServer.Response

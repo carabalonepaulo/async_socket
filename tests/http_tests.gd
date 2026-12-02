@@ -45,14 +45,14 @@ func _before_test() -> void:
 func _on_request(req: AsyncHttpServer.Request, res: AsyncHttpServer.Response) -> void:
 	match req.uri.path:
 		'/echo':
-			var body: Array = await req.body.get_text(65536, 5000)
+			var body: Array = await req.body.get_text(5000)
 			if body[0] != OK:
 				res.send(400)
 				return
 			res.set_body_text(body[1])
 			res.send(200)
 		'/json':
-			var body: Array = await req.body.get_json(65536, 5000)
+			var body: Array = await req.body.get_json(5000)
 			if body[0] != OK:
 				res.send(400)
 				return

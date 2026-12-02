@@ -46,7 +46,7 @@ func _on_request(req: AsyncHttpServer.Request, res: AsyncHttpServer.Response) ->
 			res.send(200)
 
 		'/echo':
-			var body: Array = await req.body.get_text(1_048_576, 5000)
+			var body: Array = await req.body.get_text(5000)
 			if body[0] != OK:
 				res.send(400)
 				return
@@ -55,7 +55,7 @@ func _on_request(req: AsyncHttpServer.Request, res: AsyncHttpServer.Response) ->
 			res.send(200)
 
 		'/json':
-			var body: Array = await req.body.get_json(1_048_576, 5000)
+			var body: Array = await req.body.get_json(5000)
 			if body[0] != OK:
 				res.send(400)
 				return
