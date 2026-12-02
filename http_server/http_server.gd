@@ -10,6 +10,7 @@ const HEADER_LIMIT := 10_000
 
 
 var _socket: AsyncSocket.TcpListener
+var _responses: Array[HttpResponse] = []
 
 
 func _init(port: int, cap := 1024) -> void:
@@ -27,6 +28,14 @@ func stop() -> void:
 
 func poll(budget_ms: int = 0) -> void:
 	_socket.poll(budget_ms)
+
+	for response in _responses.duplicate():
+		if not response.is_finished():
+			response.flush()
+
+	for i in range(_responses.size() - 1, -1, -1):
+		if _responses[i].is_finished():
+			_responses.remove_at(i)
 
 
 func _handle_connect(client: AsyncSocket.TcpClient) -> void:
@@ -71,6 +80,7 @@ func _handle_request(reader: HttpReader) -> bool:
 	request.method = parts[0]
 	request.uri = Uri.new(parts[1])
 	request.protocol = parts[2].replace('HTTP/', '')
+	response.http_version = request.protocol
 
 	# headers
 	var count := 0
@@ -143,11 +153,15 @@ func _handle_request(reader: HttpReader) -> bool:
 		response.send(404)
 		return false
 
+	_responses.append(response)
 	request_received.emit(request, response)
-	if not response.sent:
+	if not response.is_finished():
 		await response.finished
 
 	if not request.body.is_complete():
+		return false
+
+	if response.close_after:
 		return false
 
 	if response.headers.has_token('connection', 'close'):
