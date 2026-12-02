@@ -5,9 +5,7 @@ class_name AsyncHttpServer
 signal request_received(request: HttpRequest, response: HttpResponse)
 
 
-const MAX_LINE := 8192
 const MAX_BODY := 8_388_608
-const CRLF := '\r\n'
 const HEADER_LIMIT := 10_000
 
 
@@ -32,15 +30,17 @@ func poll(budget_ms: int = 0) -> void:
 
 
 func _handle_connect(client: AsyncSocket.TcpClient) -> void:
+	var reader := HttpReader.new(client)
+
 	while true:
-		if await _handle_request(client) == false:
+		if await _handle_request(reader) == false:
 			client.disconnect_from_host()
 			break
 
 
-func _handle_request(client: AsyncSocket.TcpClient) -> bool:
+func _handle_request(reader: HttpReader) -> bool:
 	var request := HttpRequest.new()
-	var response := HttpResponse.new(client)
+	var response := HttpResponse.new(reader.client)
 
 	var result: Array
 	var line: String
@@ -48,22 +48,22 @@ func _handle_request(client: AsyncSocket.TcpClient) -> bool:
 
 	# https://tools.ietf.org/html/rfc7230#section-3.5
 	for i in 2:
-		result = await _read_line(client)
+		result = await reader.read_line()
 		if result[0] != OK:
+			if result[0] == ERR_INVALID_DATA:
+				response.send_status(431)
 			return false
-		line = result[1].get_string_from_ascii()
+		line = result[1] as String
 
-		if line.length() > MAX_LINE:
-			response.send_status(431)
-			return false
-		elif line == '':
-			client.disconnect_from_host()
-			return false
-		elif line != CRLF:
+		if not line.is_empty():
 			break
 
+	if line.is_empty():
+		response.send_status(400)
+		return false
+
 	# GET /path HTTP/1.1
-	parts = line.replace(CRLF, '').split(' ')
+	parts = line.split(' ')
 	if parts.size() != 3:
 		response.send_status(400)
 		return false
@@ -75,18 +75,15 @@ func _handle_request(client: AsyncSocket.TcpClient) -> bool:
 	# headers
 	var count := 0
 	while true:
-		result = await _read_line(client)
+		result = await reader.read_line()
 		if result[0] != OK:
+			if result[0] == ERR_INVALID_DATA:
+				response.send_status(431)
 			return false
-		line = result[1].get_string_from_ascii()
+		line = result[1] as String
 
-		if line.length() > MAX_LINE:
-			response.send_status(431)
-			return false
-		elif line == CRLF:
+		if line.is_empty():
 			break
-		elif line == '':
-			return false
 
 		var separator := line.find(':')
 		if separator <= 0:
@@ -134,7 +131,7 @@ func _handle_request(client: AsyncSocket.TcpClient) -> bool:
 			return false
 		framing = HttpBody.Framing.CONTENT_LENGTH
 
-	request.body = HttpBody.new(client, framing, content_length, MAX_BODY)
+	request.body = HttpBody.new(reader, framing, content_length, MAX_BODY)
 
 	if request.headers.has('expect'):
 		if request.headers.get_value('expect').find('100-continue') == -1:
@@ -166,21 +163,3 @@ func _handle_request(client: AsyncSocket.TcpClient) -> bool:
 
 func _has_chunked_encoding(request: HttpRequest) -> bool:
 	return request.headers.has_token('transfer-encoding', 'chunked')
-
-
-func _read_line(client: AsyncSocket.TcpClient) -> Array:
-	var line_buff := PackedByteArray()
-
-	while client.is_connected_to_host:
-		var result := await client.recv(1)
-		if result[0] != OK:
-			push_error('failed to receive data from client')
-			return [FAILED]
-
-		var byte := (result[1] as PackedByteArray)[0]
-		line_buff.append(byte)
-
-		if byte == ord('\n'):
-			return [OK, line_buff]
-
-	return [FAILED]
