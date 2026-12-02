@@ -33,7 +33,7 @@ func _run_all() -> void:
 
 func _before_test() -> void:
 	_port = TestNet.free_port()
-	_server = AsyncHttpServer.new(_port, 16, 1000)
+	_server = AsyncHttpServer.new(_port, 1000)
 	_server.request_received.connect(_on_request)
 
 	var error := _server.start()
@@ -456,7 +456,6 @@ func _test_tls_socket() -> void:
 	var listener := AsyncSocket.TcpListener.new(
 		'127.0.0.1',
 		tls_port,
-		4,
 		_tls_server_options,
 		2000
 	)
@@ -488,7 +487,7 @@ func _test_tls_socket() -> void:
 
 func _test_tls_http() -> void:
 	var tls_port := TestNet.free_port()
-	var tls_server := AsyncHttpServer.new(tls_port, 16, 1000, _tls_server_options)
+	var tls_server := AsyncHttpServer.new(tls_port, 1000, _tls_server_options)
 	tls_server.request_received.connect(_on_request)
 	_track(tls_server)
 

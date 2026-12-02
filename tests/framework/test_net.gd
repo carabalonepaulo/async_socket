@@ -19,7 +19,7 @@ static func free_port() -> int:
 	return 45999
 
 
-static func start_listener(cap: int = 8) -> AsyncSocket.TcpListener:
+static func start_listener() -> AsyncSocket.TcpListener:
 	var base := randi_range(20000, 40000)
 
 	for i in 50:
@@ -27,7 +27,7 @@ static func start_listener(cap: int = 8) -> AsyncSocket.TcpListener:
 		if port > 60000:
 			port = 20000 + (port % 40000)
 
-		var listener := AsyncSocket.TcpListener.new('127.0.0.1', port, cap)
+		var listener := AsyncSocket.TcpListener.new('127.0.0.1', port)
 		if listener.start() == OK:
 			return listener
 

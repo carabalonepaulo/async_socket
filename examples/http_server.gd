@@ -8,13 +8,12 @@ extends Node
 
 
 const PORT := 8080
-const CAPACITY := 128
 
 var _server: AsyncHttpServer
 
 
 func _ready() -> void:
-	_server = AsyncHttpServer.new(PORT, CAPACITY)
+	_server = AsyncHttpServer.new(PORT)
 	_server.request_received.connect(_on_request)
 
 	var error := _server.start()

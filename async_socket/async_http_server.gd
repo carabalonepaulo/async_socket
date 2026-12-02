@@ -922,11 +922,10 @@ var _request_timeout_ms: int
 
 func _init(
 	port: int,
-	cap := 1024,
 	request_timeout_ms := 10_000,
 	tls_options: TLSOptions = null
 ) -> void:
-	_socket = AsyncSocket.TcpListener.new('0.0.0.0', port, cap, tls_options, request_timeout_ms)
+	_socket = AsyncSocket.TcpListener.new('0.0.0.0', port, tls_options, request_timeout_ms)
 	_socket.client_connected.connect(_handle_connect)
 	_request_timeout_ms = request_timeout_ms
 

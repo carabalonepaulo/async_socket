@@ -67,7 +67,6 @@ The `var` entries are read-only properties (getter only).
 func _init(
     host: String,
     port: int,
-    cap: int,
     tls_options: TLSOptions = null,
     handshake_timeout_ms: int = 10_000
 ) -> void
@@ -78,7 +77,7 @@ var is_listening: bool
 var client_count: int
 var host: String
 var port: int
-var capacity: int
+var capacity: int   # allocated slots, grows on demand
 
 signal client_connected(client: TcpClient)
 signal client_disconnected(client: TcpClient)
@@ -86,6 +85,9 @@ signal client_disconnected(client: TcpClient)
 
 The listener owns and polls its clients. Do not call `poll()` on a client that
 came from `client_connected`.
+
+There is no hard connection cap. `capacity` reports the number of allocated
+slots and grows on demand; disconnected slots are reused through a free list.
 
 `stop()` closes all clients and releases their slots. `client_disconnected`
 signals are delivered by subsequent `poll()` calls.
@@ -133,7 +135,7 @@ Use any HTTP client to exercise the routes.
 ### AsyncHttpServer
 
 ```gdscript
-var server := AsyncHttpServer.new(8080, 128, 10_000)
+var server := AsyncHttpServer.new(8080, 10_000)
 server.request_received.connect(_on_request)
 server.start()
 
@@ -141,7 +143,7 @@ func _process(_delta: float) -> void:
     server.poll(2)
 ```
 
-`AsyncHttpServer.new(port, cap := 1024, request_timeout_ms := 10_000, tls_options: TLSOptions = null)`.
+`AsyncHttpServer.new(port, request_timeout_ms := 10_000, tls_options: TLSOptions = null)`.
 `request_received(request, response)` is emitted after the headers are parsed,
 before the body is read.
 
@@ -248,7 +250,7 @@ var cert := X509Certificate.new()
 cert.load_from_file('res://server_cert.pem')
 
 var server_tls := TLSOptions.server(key, cert)
-var listener := AsyncSocket.TcpListener.new('0.0.0.0', 8443, 128, server_tls)
+var listener := AsyncSocket.TcpListener.new('0.0.0.0', 8443, server_tls)
 ```
 
 Client:
@@ -272,7 +274,7 @@ var client_tls := TLSOptions.client(cert)
 HTTP server:
 
 ```gdscript
-var server := AsyncHttpServer.new(8443, 128, 10_000, server_tls)
+var server := AsyncHttpServer.new(8443, 10_000, server_tls)
 ```
 
 `client_connected` is emitted only after the TLS handshake completes. The
@@ -286,7 +288,7 @@ development/tests.
 
 ```gdscript
 func _ready() -> void:
-    _server = AsyncSocket.TcpListener.new('0.0.0.0', 5000, 512)
+    _server = AsyncSocket.TcpListener.new('0.0.0.0', 5000)
     _server.client_connected.connect(_on_client)
     _server.start()
 
@@ -370,15 +372,15 @@ godot --headless --path . res://tests/http_test_runner.tscn
 
 The suites share `tests/framework/test_runner.gd` and
 `tests/framework/test_net.gd`. The core suite covers connect failures, echo,
-timeouts, concurrent reads, peer closes, `recv_some`, listener capacity,
-stop/restart and signal counts. The HTTP suite uses Godot's `HTTPRequest` node
+timeouts, concurrent reads, peer closes, `recv_some`, stop/restart and signal
+counts. The HTTP suite uses Godot's `HTTPRequest` node
 for GET, POST, JSON, duplicate headers, 404, streaming, SSE and large responses.
 Raw `TcpClient` cases cover chunked requests, pipelining, incremental SSE,
 headers-before-body, `Connection: close`, limits, header validation and
 HEAD/204/304. TLS coverage generates a self-signed certificate at runtime and
 tests both the core socket and HTTPS.
 
-Current counts: core **74**, HTTP **112**.
+Current counts: core **69**, HTTP **112**.
 
 Note: Godot's `HTTPRequest` does not complete correctly for bodyless 204/304
 responses without `Content-Length`; those are covered by the raw client. The

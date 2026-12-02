@@ -471,7 +471,7 @@ class TcpListener extends RefCounted:
         get: return _listener != null
 
     var client_count: int:
-        get: return _cap - _free_indices.size()
+        get: return _clients.size() - _free_indices.size()
 
     var host: String:
         get: return _host
@@ -480,34 +480,33 @@ class TcpListener extends RefCounted:
         get: return _port
 
     var capacity: int:
-        get: return _cap
+        get: return _clients.size()
+
+    const INITIAL_CAPACITY := 16
 
     var _listener: TCPServer
     var _host: String
     var _port: int
-    var _cap: int
-    var _clients: Array
-    var _free_indices: Array
-    var _pending_closed: Array
+    var _clients: Array[TcpClient] = []
+    var _free_indices: Array[int] = []
+    var _pending_closed: Array = []
     var _tls_options: TLSOptions
     var _handshake_timeout_ms: int
-    var _pending_tls: Array
+    var _pending_tls: Array = []
 
 
     func _init(
         host: String,
         port: int,
-        cap: int,
         tls_options: TLSOptions = null,
         handshake_timeout_ms: int = 10_000
     ) -> void:
         _host = host
         _port = port
-        _cap = maxi(cap, 0)
         _clients = []
-        _clients.resize(_cap)
+        _clients.resize(INITIAL_CAPACITY)
         _free_indices = []
-        for i in range(_cap - 1, -1, -1):
+        for i in range(INITIAL_CAPACITY - 1, -1, -1):
             _free_indices.append(i)
         _pending_closed = []
         _tls_options = tls_options
@@ -621,18 +620,20 @@ class TcpListener extends RefCounted:
         if stream == null:
             return
 
-        if _free_indices.is_empty():
-            stream.disconnect_from_host()
-            return
+        var idx: int
 
-        var idx: int = _free_indices.pop_back()
+        if _free_indices.is_empty():
+            idx = _clients.size()
+            _clients.append(null)
+        else:
+            idx = _free_indices.pop_back()
 
         if _tls_options != null:
             var tls := StreamPeerTLS.new()
             var error := tls.accept_stream(stream, _tls_options)
             if error != OK:
                 stream.disconnect_from_host()
-                _free_indices.push_back(idx)
+                _free_indices.append(idx)
                 return
 
             _pending_tls.append({

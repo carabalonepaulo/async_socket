@@ -12,7 +12,6 @@ func _run_all() -> void:
 	await _test('send preconditions', _test_send_preconditions)
 	await _test('listener stop and restart', _test_listener_stop_restart)
 	await _test('stop from disconnect handler', _test_stop_from_disconnect_handler)
-	await _test('listener capacity', _test_listener_capacity)
 	await _test('idle poll budget', _test_idle_poll_budget)
 
 
@@ -36,8 +35,8 @@ func _disconnect_signal(target: Object, signal_name: StringName) -> void:
 		target.disconnect(signal_name, connection.callable)
 
 
-func _make_server(cap: int = 8) -> AsyncSocket.TcpListener:
-	return TestNet.start_listener(cap)
+func _make_server() -> AsyncSocket.TcpListener:
+	return TestNet.start_listener()
 
 
 func _closed_port() -> int:
@@ -67,12 +66,12 @@ func _test_connect_refused() -> void:
 
 
 func _test_echo() -> void:
-	var server := _make_server(4)
+	var server := _make_server()
 	_check(server != null, 'listener started')
 	if server == null:
 		return
 	_check(server.host == '127.0.0.1', 'listener host property is set')
-	_check(server.capacity == 4, 'listener capacity property is set')
+	_check(server.capacity >= 1, 'listener capacity reports allocated slots')
 	_track(server)
 
 	var server_state := {'connected': 0, 'disconnected': 0, 'client': null}
@@ -127,7 +126,7 @@ func _test_echo() -> void:
 
 
 func _test_peer_close_during_recv() -> void:
-	var server := _make_server(4)
+	var server := _make_server()
 	_check(server != null, 'listener started')
 	if server == null:
 		return
@@ -152,7 +151,7 @@ func _test_peer_close_during_recv() -> void:
 
 
 func _test_recv_timeout_recovery() -> void:
-	var server := _make_server(4)
+	var server := _make_server()
 	_check(server != null, 'listener started')
 	if server == null:
 		return
@@ -187,7 +186,7 @@ func _test_recv_timeout_recovery() -> void:
 
 
 func _test_concurrent_recv() -> void:
-	var server := _make_server(4)
+	var server := _make_server()
 	_check(server != null, 'listener started')
 	if server == null:
 		return
@@ -218,7 +217,7 @@ func _test_concurrent_recv() -> void:
 
 
 func _test_injected_poll_clock() -> void:
-	var server := _make_server(4)
+	var server := _make_server()
 	_check(server != null, 'listener started')
 	if server == null:
 		return
@@ -251,7 +250,7 @@ func _test_injected_poll_clock() -> void:
 
 
 func _test_recv_some() -> void:
-	var server := _make_server(4)
+	var server := _make_server()
 	_check(server != null, 'listener started')
 	if server == null:
 		return
@@ -299,7 +298,7 @@ func _test_send_preconditions() -> void:
 
 
 func _test_listener_stop_restart() -> void:
-	var server := _make_server(4)
+	var server := _make_server()
 	_check(server != null, 'listener started')
 	if server == null:
 		return
@@ -331,7 +330,7 @@ func _test_listener_stop_restart() -> void:
 
 
 func _test_stop_from_disconnect_handler() -> void:
-	var server := _make_server(4)
+	var server := _make_server()
 	_check(server != null, 'listener started')
 	if server == null:
 		return
@@ -360,32 +359,8 @@ func _test_stop_from_disconnect_handler() -> void:
 	_check(restart == OK, 'listener restarts after stop from handler')
 
 
-func _test_listener_capacity() -> void:
-	var server := _make_server(1)
-	_check(server != null, 'listener started with capacity 1')
-	if server == null:
-		return
-	_track(server)
-
-	var client1 := AsyncSocket.TcpClient.new()
-	_track(client1)
-	var error1: int = await client1.connect_to_host('127.0.0.1', server.port, 1000)
-	_check(error1 == OK, 'first client connects')
-	await _wait_until(func() -> bool: return server.client_count == 1)
-
-	var client2 := AsyncSocket.TcpClient.new()
-	_track(client2)
-	var error2: int = await client2.connect_to_host('127.0.0.1', server.port, 1000)
-	_check(error2 == OK or error2 == ERR_CANT_CONNECT, 'second connect is accepted or refused')
-
-	var one_closed := await _wait_until(func() -> bool:
-		return client1.state != AsyncSocket.TcpClient.State.CONNECTED or client2.state != AsyncSocket.TcpClient.State.CONNECTED, 1500)
-	_check(one_closed, 'the excess connection is closed')
-	_check(server.client_count <= 1, 'listener never owns more than its capacity')
-
-
 func _test_idle_poll_budget() -> void:
-	var server := _make_server(4)
+	var server := _make_server()
 	_check(server != null, 'listener started')
 	if server == null:
 		return

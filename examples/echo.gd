@@ -7,7 +7,6 @@ extends Node
 
 const HOST := '127.0.0.1'
 const PORT := 5000
-const CAPACITY := 8
 const TIMEOUT_MS := 5000
 const MESSAGE := 'hello world'
 
@@ -26,7 +25,7 @@ func _ready() -> void:
 # --- server ---------------------------------------------------------------
 
 func _start_server() -> bool:
-	_server = AsyncSocket.TcpListener.new(HOST, PORT, CAPACITY)
+	_server = AsyncSocket.TcpListener.new(HOST, PORT)
 	_server.client_connected.connect(_on_client_connected)
 	_server.client_disconnected.connect(_on_client_disconnected)
 
