@@ -3,9 +3,13 @@ extends TestRunner
 
 var _server: AsyncHttpServer
 var _port := 0
+var _tls_server_options: TLSOptions
+var _tls_client_options: TLSOptions
 
 
 func _run_all() -> void:
+	_setup_tls()
+
 	await _test('GET', _test_get)
 	await _test('POST echo', _test_echo)
 	await _test('POST json', _test_json)
@@ -23,6 +27,8 @@ func _run_all() -> void:
 	await _test('limits and framing', _test_limits)
 	await _test('header validation', _test_header_validation)
 	await _test('HEAD/204/304', _test_no_body)
+	await _test('TLS socket', _test_tls_socket)
+	await _test('TLS HTTP', _test_tls_http)
 
 
 func _before_test() -> void:
@@ -110,12 +116,30 @@ func _request(
 	headers := PackedStringArray(),
 	data := ''
 ) -> Array:
+	return await _request_url(
+		'http://127.0.0.1:%d%s' % [_port, path],
+		method,
+		headers,
+		data
+	)
+
+
+func _request_url(
+	url: String,
+	method: int = HTTPClient.METHOD_GET,
+	headers := PackedStringArray(),
+	data := '',
+	tls_options: TLSOptions = null
+) -> Array:
 	var request := HTTPRequest.new()
 	request.accept_gzip = false
 	request.timeout = 5.0
 	add_child(request)
 
-	var error := request.request('http://127.0.0.1:%d%s' % [_port, path], headers, method, data)
+	if tls_options != null:
+		request.set_tls_options(tls_options)
+
+	var error := request.request(url, headers, method, data)
 	if error != OK:
 		request.queue_free()
 		_check(false, 'HTTPRequest failed: %s' % error_string(error))
@@ -408,6 +432,86 @@ func _raw_exchange(payload: String) -> Dictionary:
 
 	await _raw_send(client, payload.to_ascii_buffer())
 	return await _read_raw_response(reader)
+
+
+func _setup_tls() -> void:
+	var crypto := Crypto.new()
+	var key := crypto.generate_rsa(2048)
+	var cert := crypto.generate_self_signed_certificate(
+		key,
+		'CN=127.0.0.1',
+		'20200101000000',
+		'20350101000000'
+	)
+
+	_check(key != null, 'TLS key generated')
+	_check(cert != null, 'TLS certificate generated')
+
+	_tls_server_options = TLSOptions.server(key, cert)
+	_tls_client_options = TLSOptions.client(cert)
+
+
+func _test_tls_socket() -> void:
+	var tls_port := TestNet.free_port()
+	var listener := AsyncSocket.TcpListener.new(
+		'127.0.0.1',
+		tls_port,
+		4,
+		_tls_server_options,
+		2000
+	)
+	_track(listener)
+	listener.client_connected.connect(_tls_echo)
+
+	var listen_error := listener.start()
+	_check(listen_error == OK, 'TLS listener started')
+
+	var client := AsyncSocket.TcpClient.new()
+	_track(client)
+
+	var connect_error: int = await client.connect_to_host(
+		'127.0.0.1',
+		tls_port,
+		5000,
+		_tls_client_options
+	)
+	_check(connect_error == OK, 'TLS client connected')
+	_check(client.state == AsyncSocket.TcpClient.State.CONNECTED, 'TLS client is connected')
+
+	var sent: Array = client.send('hello'.to_ascii_buffer())
+	_check(sent[0] == OK and sent[1] == 5, 'TLS send reports five bytes')
+
+	var received: Array = await client.recv(5, 5000)
+	_check(received[0] == OK, 'TLS recv returns OK')
+	_check((received[1] as PackedByteArray).get_string_from_ascii() == 'hello', 'TLS echo payload matches')
+
+
+func _test_tls_http() -> void:
+	var tls_port := TestNet.free_port()
+	var tls_server := AsyncHttpServer.new(tls_port, 16, 1000, _tls_server_options)
+	tls_server.request_received.connect(_on_request)
+	_track(tls_server)
+
+	var listen_error := tls_server.start()
+	_check(listen_error == OK, 'TLS HTTP server started')
+
+	var result := await _request_url(
+		'https://127.0.0.1:%d/' % tls_port,
+		HTTPClient.METHOD_GET,
+		PackedStringArray(),
+		'',
+		_tls_client_options
+	)
+
+	_check(result[0] == HTTPRequest.RESULT_SUCCESS, 'TLS HTTP result is success')
+	_check(result[1] == 200, 'TLS HTTP status is 200')
+	_check(_body_text(result) == 'hello', 'TLS HTTP body is hello')
+
+
+func _tls_echo(client: AsyncSocket.TcpClient) -> void:
+	var received: Array = await client.recv(5, 5000)
+	if received[0] == OK:
+		client.send(received[1])
 
 
 func _raw_connect() -> Dictionary:

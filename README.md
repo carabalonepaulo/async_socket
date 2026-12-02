@@ -1,6 +1,6 @@
 # Async Socket
 
-Single-threaded, poll-driven TCP sockets for Godot 4.7.
+Single-threaded, poll-driven TCP/TLS sockets for Godot 4.7.
 
 No threads, no blocking calls. You call `poll()` from your normal game loop;
 the game keeps running while connections, reads and writes progress. Async
@@ -10,10 +10,19 @@ functions only advance while `poll()` is running.
 
 ```gdscript
 # Connect and wait for the poll-driven result.
-func connect_to_host(host: String, port: int, timeout_ms: int = 5000) -> Error
+# Pass TLSOptions as the last argument for TLS.
+func connect_to_host(
+    host: String,
+    port: int,
+    timeout_ms: int = 5000,
+    tls_options: TLSOptions = null
+) -> Error
 
 # Wrap an already connected StreamPeerTCP. Returns null if it is not connected.
 static func from_stream(stream: StreamPeerTCP) -> TcpClient
+
+# Wrap an already connected StreamPeerTLS.
+static func from_tls_stream(stream: StreamPeerTLS) -> TcpClient
 
 # Request a disconnect. The disconnected signal is emitted by the next poll().
 func disconnect_from_host() -> Error
@@ -55,7 +64,13 @@ The `var` entries are read-only properties (getter only).
 ## TcpListener
 
 ```gdscript
-func _init(host: String, port: int, cap: int)
+func _init(
+    host: String,
+    port: int,
+    cap: int,
+    tls_options: TLSOptions = null,
+    handshake_timeout_ms: int = 10_000
+) -> void
 func start() -> Error
 func stop() -> void
 func poll(budget_ms: int = 0) -> void
@@ -126,7 +141,7 @@ func _process(_delta: float) -> void:
     server.poll(2)
 ```
 
-`AsyncHttpServer.new(port, cap := 1024, request_timeout_ms := 10_000)`.
+`AsyncHttpServer.new(port, cap := 1024, request_timeout_ms := 10_000, tls_options: TLSOptions = null)`.
 `request_received(request, response)` is emitted after the headers are parsed,
 before the body is read.
 
@@ -218,6 +233,52 @@ sse.close()
 
 Duplicate `Content-Length`, invalid `Content-Length`, and
 `Transfer-Encoding` plus `Content-Length` are rejected.
+
+## TLS
+
+TCP and TLS share the same async API; the handshake is driven by `poll()`.
+
+Server:
+
+```gdscript
+var key := CryptoKey.new()
+key.load_from_file('res://server_key.pem')
+
+var cert := X509Certificate.new()
+cert.load_from_file('res://server_cert.pem')
+
+var server_tls := TLSOptions.server(key, cert)
+var listener := AsyncSocket.TcpListener.new('0.0.0.0', 8443, 128, server_tls)
+```
+
+Client:
+
+```gdscript
+var client := AsyncSocket.TcpClient.new()
+var error := await client.connect_to_host(
+    'example.com',
+    443,
+    5000,
+    TLSOptions.client()
+)
+```
+
+For a self-signed certificate:
+
+```gdscript
+var client_tls := TLSOptions.client(cert)
+```
+
+HTTP server:
+
+```gdscript
+var server := AsyncHttpServer.new(8443, 128, 10_000, server_tls)
+```
+
+`client_connected` is emitted only after the TLS handshake completes. The
+listener has a separate handshake timeout (10 seconds by default). Certificate
+verification is on by default; use `TLSOptions.client_unsafe()` only in
+development/tests.
 
 ## Example
 
@@ -313,4 +374,12 @@ timeouts, concurrent reads, peer closes, `recv_some`, listener capacity,
 stop/restart and signal counts. The HTTP suite uses Godot's `HTTPRequest` node
 for GET, POST, JSON, duplicate headers, 404, streaming, SSE and large responses.
 Raw `TcpClient` cases cover chunked requests, pipelining, incremental SSE,
-headers-before-body and `Connection: close`.
+headers-before-body, `Connection: close`, limits, header validation and
+HEAD/204/304. TLS coverage generates a self-signed certificate at runtime and
+tests both the core socket and HTTPS.
+
+Current counts: core **74**, HTTP **112**.
+
+Note: Godot's `HTTPRequest` does not complete correctly for bodyless 204/304
+responses without `Content-Length`; those are covered by the raw client. The
+server response follows the RFC (bodyless, no `Content-Length` for 204).

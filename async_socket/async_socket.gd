@@ -24,17 +24,22 @@ class TcpClient extends RefCounted:
 
     var peer_address: String:
         get:
-            if _state != State.CONNECTED or _stream == null:
+            if _state != State.CONNECTED or _tcp == null:
                 return ''
-            return _stream.get_connected_host()
+            return _tcp.get_connected_host()
 
     var peer_port: int:
         get:
-            if _state != State.CONNECTED or _stream == null:
+            if _state != State.CONNECTED or _tcp == null:
                 return 0
-            return _stream.get_connected_port()
+            return _tcp.get_connected_port()
 
-    var _stream: StreamPeerTCP
+    var _tcp: StreamPeerTCP
+    var _tls: StreamPeerTLS
+    var _stream: StreamPeer
+    var _tls_options: TLSOptions
+    var _host := ''
+    var _tls_handshaking := false
     var _state := State.CLOSED
     var _connected_emitted := false
     var _disconnected_emitted := false
@@ -51,7 +56,8 @@ class TcpClient extends RefCounted:
 
 
     func _init() -> void:
-        _stream = StreamPeerTCP.new()
+        _tcp = StreamPeerTCP.new()
+        _stream = _tcp
 
 
     ## Wraps an already connected [StreamPeerTCP].
@@ -67,22 +73,56 @@ class TcpClient extends RefCounted:
         stream.set_no_delay(true)
 
         var client := TcpClient.new()
+        client._tcp = stream
         client._stream = stream
         client._state = State.CONNECTED
         client._connected_emitted = true
         return client
 
 
+    ## Wraps an already connected [StreamPeerTLS].
+    ## Returns null if the stream is not connected.
+    static func from_tls_stream(stream: StreamPeerTLS) -> TcpClient:
+        if stream == null:
+            return null
+
+        if stream.get_status() != StreamPeerTLS.STATUS_CONNECTED:
+            stream.disconnect_from_stream()
+            return null
+
+        var client := TcpClient.new()
+        client._tls = stream
+        client._tcp = stream.get_stream() as StreamPeerTCP
+        client._stream = stream
+        client._state = State.CONNECTED
+        client._connected_emitted = true
+
+        if client._tcp != null:
+            client._tcp.set_no_delay(true)
+
+        return client
+
+
     ## Connects to [param host]:[param port].
-    ## Returns after poll() reports success, failure or timeout.
+    ## Pass [param tls_options] to perform a TLS handshake after TCP connects.
     ## A timeout of -1 disables the timeout.
-    func connect_to_host(host: String, port: int, timeout_ms: int = 5000) -> Error:
+    func connect_to_host(
+        host: String,
+        port: int,
+        timeout_ms: int = 5000,
+        tls_options: TLSOptions = null
+    ) -> Error:
         if _state == State.CONNECTING or _state == State.CONNECTED or _state == State.CLOSING:
             return ERR_ALREADY_IN_USE
         if _recv_pending:
             return ERR_BUSY
 
-        _stream = StreamPeerTCP.new()
+        _tcp = StreamPeerTCP.new()
+        _tls = null
+        _stream = _tcp
+        _tls_options = tls_options
+        _host = host
+        _tls_handshaking = false
         _state = State.CONNECTING
         _connected_emitted = false
         _disconnected_emitted = false
@@ -92,7 +132,7 @@ class TcpClient extends RefCounted:
         _recv_pending = false
         _recv_started_ms = -1
 
-        var error := _stream.connect_to_host(host, port)
+        var error := _tcp.connect_to_host(host, port)
         if error != OK:
             _state = State.ERROR
             _connecting = false
@@ -108,8 +148,7 @@ class TcpClient extends RefCounted:
             return OK
 
         _state = State.CLOSING
-        if _stream != null:
-            _stream.disconnect_from_host()
+        _disconnect_stream()
         return OK
 
 
@@ -126,8 +165,7 @@ class TcpClient extends RefCounted:
         var result := _stream.put_partial_data(buffer)
         if result[0] != OK and result[0] != ERR_BUSY:
             _state = State.ERROR
-            if _stream != null:
-                _stream.disconnect_from_host()
+            _disconnect_stream()
         return result
 
 
@@ -210,48 +248,116 @@ class TcpClient extends RefCounted:
 
 
     func _poll_connecting(now_ms: int) -> bool:
-        _stream.poll()
-        var status := _stream.get_status()
+        if _tls_handshaking:
+            return _poll_tls_handshaking(now_ms)
+
+        _tcp.poll()
+        var status := _tcp.get_status()
 
         if status == StreamPeerTCP.Status.STATUS_CONNECTED:
-            _stream.set_no_delay(true)
-            _state = State.CONNECTED
-            _connected_emitted = true
-            _connecting = false
-            _connect_started_ms = -1
-            connected.emit()
-            _connect_done.emit(OK)
+            _tcp.set_no_delay(true)
+
+            if _tls_options != null:
+                _start_tls_handshake()
+                return true
+
+            _finish_connect()
             return true
 
         if status == StreamPeerTCP.Status.STATUS_NONE or status == StreamPeerTCP.Status.STATUS_ERROR:
-            _stream.disconnect_from_host()
-            _state = State.ERROR
-            _connecting = false
-            _connect_started_ms = -1
-            _connect_done.emit(ERR_CANT_CONNECT)
+            _fail_connect(ERR_CANT_CONNECT)
             return true
 
+        return _check_connect_timeout(now_ms)
+
+
+    func _start_tls_handshake() -> void:
+        _tls = StreamPeerTLS.new()
+        _stream = _tls
+        _tls_handshaking = true
+
+        var error := _tls.connect_to_stream(_tcp, _host, _tls_options)
+        if error != OK:
+            _fail_connect(ERR_CANT_CONNECT)
+
+
+    func _poll_tls_handshaking(now_ms: int) -> bool:
+        _tls.poll()
+
+        match _tls.get_status():
+            StreamPeerTLS.STATUS_CONNECTED:
+                _finish_connect()
+                return true
+            StreamPeerTLS.STATUS_HANDSHAKING:
+                return _check_connect_timeout(now_ms)
+            _:
+                _fail_connect(ERR_CONNECTION_ERROR)
+                return true
+
+
+    func _check_connect_timeout(now_ms: int) -> bool:
         if _connect_started_ms < 0:
             _connect_started_ms = now_ms
 
         if _connect_timeout_ms >= 0 and now_ms - _connect_started_ms >= _connect_timeout_ms:
-            _stream.disconnect_from_host()
-            _state = State.ERROR
-            _connecting = false
-            _connect_started_ms = -1
-            _connect_done.emit(ERR_TIMEOUT)
+            _fail_connect(ERR_TIMEOUT)
             return true
 
         return false
 
 
+    func _finish_connect() -> void:
+        _state = State.CONNECTED
+        _connected_emitted = true
+        _connecting = false
+        _tls_handshaking = false
+        _connect_started_ms = -1
+        connected.emit()
+        _connect_done.emit(OK)
+
+
+    func _fail_connect(error: Error) -> void:
+        _disconnect_stream()
+        _state = State.ERROR
+        _connecting = false
+        _tls_handshaking = false
+        _connect_started_ms = -1
+        _connect_done.emit(error)
+
+
+    func _disconnect_stream() -> void:
+        if _tls != null:
+            _tls.disconnect_from_stream()
+        if _tcp != null:
+            _tcp.disconnect_from_host()
+
+
     func _poll_connected(now_ms: int) -> bool:
         _stream.poll()
-        var status := _stream.get_status()
-        var closed := status == StreamPeerTCP.Status.STATUS_NONE or status == StreamPeerTCP.Status.STATUS_ERROR
-        var close_state := State.CLOSED if status == StreamPeerTCP.Status.STATUS_NONE else State.ERROR
+
+        var connected := false
+        var closed := false
+        var close_state := State.ERROR
+
+        if _tls != null:
+            var status := _tls.get_status()
+            connected = status == StreamPeerTLS.STATUS_CONNECTED
+            closed = (
+                status == StreamPeerTLS.STATUS_DISCONNECTED
+                or status == StreamPeerTLS.STATUS_ERROR
+                or status == StreamPeerTLS.STATUS_ERROR_HOSTNAME_MISMATCH
+            )
+            if status == StreamPeerTLS.STATUS_DISCONNECTED:
+                close_state = State.CLOSED
+        else:
+            var status := _tcp.get_status()
+            connected = status == StreamPeerTCP.Status.STATUS_CONNECTED
+            closed = status == StreamPeerTCP.Status.STATUS_NONE or status == StreamPeerTCP.Status.STATUS_ERROR
+            if status == StreamPeerTCP.Status.STATUS_NONE:
+                close_state = State.CLOSED
+
         var available := 0
-        if status == StreamPeerTCP.Status.STATUS_CONNECTED:
+        if connected:
             available = _stream.get_available_bytes()
 
         if _recv_pending:
@@ -299,9 +405,7 @@ class TcpClient extends RefCounted:
             _connect_done.emit(ERR_CONNECTION_ERROR)
 
         _fail_recv(ERR_UNAVAILABLE)
-
-        if _stream != null:
-            _stream.disconnect_from_host()
+        _disconnect_stream()
 
         _state = State.CLOSED
 
@@ -350,8 +454,7 @@ class TcpClient extends RefCounted:
             return
 
         _state = new_state
-        if _stream != null:
-            _stream.disconnect_from_host()
+        _disconnect_stream()
 
         _fail_recv(error)
 
@@ -386,9 +489,18 @@ class TcpListener extends RefCounted:
     var _clients: Array
     var _free_indices: Array
     var _pending_closed: Array
+    var _tls_options: TLSOptions
+    var _handshake_timeout_ms: int
+    var _pending_tls: Array
 
 
-    func _init(host: String, port: int, cap: int) -> void:
+    func _init(
+        host: String,
+        port: int,
+        cap: int,
+        tls_options: TLSOptions = null,
+        handshake_timeout_ms: int = 10_000
+    ) -> void:
         _host = host
         _port = port
         _cap = maxi(cap, 0)
@@ -398,6 +510,9 @@ class TcpListener extends RefCounted:
         for i in range(_cap - 1, -1, -1):
             _free_indices.append(i)
         _pending_closed = []
+        _tls_options = tls_options
+        _handshake_timeout_ms = handshake_timeout_ms
+        _pending_tls = []
 
 
     ## Starts listening. Calling it while already listening is a no-op.
@@ -420,6 +535,13 @@ class TcpListener extends RefCounted:
         if _listener != null:
             _listener.stop()
             _listener = null
+
+        for entry in _pending_tls:
+            var tls: StreamPeerTLS = entry['tls']
+            if tls != null:
+                tls.disconnect_from_stream()
+            _free_indices.append(entry['idx'])
+        _pending_tls.clear()
 
         for i in _clients.size():
             var client: TcpClient = _clients[i]
@@ -459,10 +581,14 @@ class TcpListener extends RefCounted:
 
         if _listener != null:
             while _listener.is_connection_available():
-                _accept_conn()
+                _accept_conn(now_ms)
                 did_work = true
                 if deadline != -1 and Time.get_ticks_msec() >= deadline:
                     return true
+
+        if not _pending_tls.is_empty():
+            if _poll_tls_handshakes(now_ms, deadline):
+                did_work = true
 
         for i in _clients.size():
             var client: TcpClient = _clients[i]
@@ -490,7 +616,7 @@ class TcpListener extends RefCounted:
         return did_work
 
 
-    func _accept_conn() -> void:
+    func _accept_conn(now_ms: int) -> void:
         var stream := _listener.take_connection()
         if stream == null:
             return
@@ -500,6 +626,22 @@ class TcpListener extends RefCounted:
             return
 
         var idx: int = _free_indices.pop_back()
+
+        if _tls_options != null:
+            var tls := StreamPeerTLS.new()
+            var error := tls.accept_stream(stream, _tls_options)
+            if error != OK:
+                stream.disconnect_from_host()
+                _free_indices.push_back(idx)
+                return
+
+            _pending_tls.append({
+                'tls': tls,
+                'idx': idx,
+                'started_ms': now_ms,
+            })
+            return
+
         var client := TcpClient.from_stream(stream)
         if client == null:
             _free_indices.push_back(idx)
@@ -507,6 +649,48 @@ class TcpListener extends RefCounted:
 
         _clients[idx] = client
         client_connected.emit(client)
+
+
+    func _poll_tls_handshakes(now_ms: int, deadline: int) -> bool:
+        var did_work := false
+
+        for i in range(_pending_tls.size() - 1, -1, -1):
+            if i >= _pending_tls.size():
+                break
+
+            var entry: Dictionary = _pending_tls[i]
+            var tls: StreamPeerTLS = entry['tls']
+            var idx: int = entry['idx']
+
+            tls.poll()
+            var status := tls.get_status()
+
+            if status == StreamPeerTLS.STATUS_CONNECTED:
+                _pending_tls.remove_at(i)
+                var client := TcpClient.from_tls_stream(tls)
+                if client == null:
+                    tls.disconnect_from_stream()
+                    _free_indices.push_back(idx)
+                else:
+                    _clients[idx] = client
+                    client_connected.emit(client)
+                did_work = true
+            elif status == StreamPeerTLS.STATUS_HANDSHAKING:
+                if _handshake_timeout_ms >= 0 and now_ms - int(entry['started_ms']) >= _handshake_timeout_ms:
+                    _pending_tls.remove_at(i)
+                    tls.disconnect_from_stream()
+                    _free_indices.push_back(idx)
+                    did_work = true
+            else:
+                _pending_tls.remove_at(i)
+                tls.disconnect_from_stream()
+                _free_indices.push_back(idx)
+                did_work = true
+
+            if deadline != -1 and Time.get_ticks_msec() >= deadline:
+                return true
+
+        return did_work
 
 
     func _flush_pending_closed(now_ms: int) -> void:
