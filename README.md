@@ -78,6 +78,7 @@ TLS is a `TLSOptions` argument on the client, the listener and the HTTP server.
 | `AsyncSocket.TcpClient` | TCP/TLS client |
 | `AsyncSocket.TcpListener` | Accepts connections and polls its clients |
 | `AsyncHttpServer` | HTTP/1.1 server |
+| `AsyncHttpServer.Options` | TLS, timeouts and request limits |
 | `AsyncHttpServer.Request` / `.Response` | Request data and one-shot response |
 | `AsyncHttpServer.Writer` | Streaming response writer |
 | `AsyncHttpServer.Uri` | Request target, path and parsed query parameters |

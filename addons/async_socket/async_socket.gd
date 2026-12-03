@@ -23,6 +23,9 @@ class TcpClient extends RefCounted:
     ## [code]CLOSING[/code] and [code]ERROR[/code].
     enum State { CLOSED, CONNECTING, CONNECTED, CLOSING, ERROR }
 
+    ## Default connect timeout used by [method connect_to_host].
+    const DEFAULT_CONNECT_TIMEOUT_MS := 5000
+
     signal _connect_done(error: Error)
     signal _recv_done(result: Array)
 
@@ -127,7 +130,7 @@ class TcpClient extends RefCounted:
         host: String,
         port: int,
         tls_options: TLSOptions = null,
-        timeout_ms: int = 5000
+        timeout_ms: int = DEFAULT_CONNECT_TIMEOUT_MS
     ) -> Error:
         if _state == State.CONNECTING or _state == State.CONNECTED or _state == State.CLOSING:
             return ERR_ALREADY_IN_USE
@@ -516,6 +519,8 @@ class TcpListener extends RefCounted:
         get: return _clients.size()
 
     const INITIAL_CAPACITY := 16
+    ## Default TLS handshake timeout used by the constructor.
+    const DEFAULT_HANDSHAKE_TIMEOUT_MS := 10_000
 
     var _listener: TCPServer
     var _host: String
@@ -536,7 +541,7 @@ class TcpListener extends RefCounted:
         host: String,
         port: int,
         tls_options: TLSOptions = null,
-        handshake_timeout_ms: int = 10_000
+        handshake_timeout_ms: int = DEFAULT_HANDSHAKE_TIMEOUT_MS
     ) -> void:
         _host = host
         _port = port

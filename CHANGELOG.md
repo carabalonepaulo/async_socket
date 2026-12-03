@@ -20,6 +20,11 @@ HTTP/1.1 server. This release is **not API compatible** with 1.x.
   - Parsed, percent-decoded query parameters in `Uri.query_params`.
   - `Request.remote_address` and `remote_port` for per-connection logging.
   - HTTP/1.1 requests without `Host` are rejected with `400`.
+  - Handler timeout: a request that does not start its response within
+    `handler_timeout_ms` (30 s by default) is aborted and the connection closes.
+  - `AsyncHttpServer.Options` groups TLS, timeouts and request limits.
+  - Unrecoverable writer errors finalize the response, so handlers can return
+    without calling `end()`.
   - Request limits: 8 MiB body, 10,000 headers, 8 KB per line, plus header name
     and value validation against CR/LF injection.
 - TLS for clients, listeners and the HTTP server through `TLSOptions`.

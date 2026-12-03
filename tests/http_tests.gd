@@ -34,6 +34,9 @@ func _run_all() -> void:
 	await _test('remote address', _test_remote_address)
 	await _test('send helpers', _test_send_helpers)
 	await _test('writer', _test_writer)
+	await _test('abort closes connection', _test_abort_closes)
+	await _test('handler timeout', _test_handler_timeout)
+	await _test('writer overflow', _test_writer_overflow)
 	await _test('HEAD/204/304', _test_no_body)
 	await _test('TLS socket', _test_tls_socket)
 	await _test('TLS HTTP', _test_tls_http)
@@ -41,7 +44,9 @@ func _run_all() -> void:
 
 func _before_test() -> void:
 	_port = TestNet.free_port()
-	_server = AsyncHttpServer.new('127.0.0.1', _port, null, 1000)
+	var options := AsyncHttpServer.Options.new()
+	options.io_timeout_ms = 1000
+	_server = AsyncHttpServer.new('127.0.0.1', _port, options)
 	_server.request_received.connect(_on_request)
 
 	var error := _server.start()
@@ -72,6 +77,18 @@ func _on_request(req: AsyncHttpServer.Request, res: AsyncHttpServer.Response) ->
 			res.send_text('hello')
 		'/json_out':
 			res.send_json({'ok': true})
+		'/bad-header':
+			res.headers.set_value('Bad Name', 'x')
+			res.send_text('x')
+		'/hang':
+			return
+		'/writer-overflow':
+			res.headers.set_value('content-length', '2')
+			var writer := AsyncHttpServer.Writer.new(res)
+			if writer.start(200) != OK:
+				return
+			writer.write_text('ab')
+			writer.write_text('c')
 		'/stream':
 			var writer := AsyncHttpServer.Writer.new(res)
 			if writer.start(200, 'text/plain') != OK:
@@ -498,7 +515,7 @@ func _test_negative_sizes() -> void:
 	_check(exact[0] == ERR_INVALID_PARAMETER, 'Reader.read_exact rejects a negative size')
 
 	var body: AsyncHttpServer.Body = AsyncHttpServer.Body.new(
-		reader, AsyncHttpServer.Body.Framing.NONE, 0, AsyncHttpServer.MAX_BODY, 1000
+		reader, AsyncHttpServer.Body.Framing.NONE, 0, AsyncHttpServer.DEFAULT_MAX_BODY, 1000
 	)
 	var body_some: Array = await body.read_some(-1)
 	_check(body_some[0] == ERR_INVALID_PARAMETER, 'Body.read_some rejects a negative size')
@@ -550,7 +567,7 @@ func _test_writer() -> void:
 	_check(writer.start(200) == ERR_ALREADY_IN_USE, 'second start fails')
 	_check(writer.write_text('abcd') == OK, 'exact length is accepted')
 	_check(writer.write_text('e') == ERR_INVALID_PARAMETER, 'overflow is rejected')
-	_check(writer.end() == OK, 'writer ends')
+	_check(writer.end() == ERR_ALREADY_IN_USE, 'overflow already ended the writer')
 	_check(writer.write_text('x') == ERR_UNAVAILABLE, 'write after end fails')
 
 	var raw2 := await _raw_connect()
@@ -562,6 +579,47 @@ func _test_writer() -> void:
 	_check(writer2.write_text('ab') == OK, 'partial write is accepted')
 	_check(writer2.end() == ERR_INVALID_DATA, 'short write is reported')
 	_check(response2.close_after, 'short write closes the connection')
+
+
+func _test_abort_closes() -> void:
+	var raw := await _raw_connect()
+	var client: AsyncSocket.TcpClient = raw['client']
+	_check(await _raw_send(client, _raw_request('GET', '/bad-header')), 'bad header request sent')
+
+	var closed := await _wait_until(func() -> bool:
+		return client.state != AsyncSocket.TcpClient.State.CONNECTED
+	, 2000)
+	_check(closed, 'aborted response closes the connection')
+
+
+func _test_handler_timeout() -> void:
+	var port := TestNet.free_port()
+	var options := AsyncHttpServer.Options.new()
+	options.io_timeout_ms = 1000
+	options.handler_timeout_ms = 200
+	var server := AsyncHttpServer.new('127.0.0.1', port, options)
+	server.request_received.connect(_on_request)
+	_track(server)
+	var listen_error := server.start()
+	_check(listen_error == OK, 'timeout server started')
+
+	var client := AsyncSocket.TcpClient.new()
+	_track(client)
+	var error: int = await client.connect_to_host('127.0.0.1', port, null, 2000)
+	_check(error == OK, 'timeout client connected')
+	_check(await _raw_send(client, _raw_request('GET', '/hang')), 'hang request sent')
+
+	var closed := await _wait_until(func() -> bool:
+		return client.state != AsyncSocket.TcpClient.State.CONNECTED
+	, 3000)
+	_check(closed, 'handler timeout closes the connection')
+
+
+func _test_writer_overflow() -> void:
+	var response := await _request('/writer-overflow')
+	_check(response[0] == HTTPRequest.RESULT_SUCCESS and response[1] == 200, 'overflow response succeeds')
+	_check((response[3] as PackedByteArray).get_string_from_utf8() == 'ab', 'overflow response keeps the written bytes')
+	_check(_response_has_header(response[2], 'content-length', '2'), 'overflow response keeps Content-Length')
 
 
 func _test_no_body() -> void:
@@ -644,7 +702,10 @@ func _test_tls_socket() -> void:
 
 func _test_tls_http() -> void:
 	var tls_port := TestNet.free_port()
-	var tls_server := AsyncHttpServer.new('127.0.0.1', tls_port, _tls_server_options, 1000)
+	var options := AsyncHttpServer.Options.new()
+	options.tls_options = _tls_server_options
+	options.io_timeout_ms = 1000
+	var tls_server := AsyncHttpServer.new('127.0.0.1', tls_port, options)
 	tls_server.request_received.connect(_on_request)
 	_track(tls_server)
 

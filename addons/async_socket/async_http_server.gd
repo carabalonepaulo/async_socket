@@ -2,7 +2,9 @@
 ##
 ## Connect [signal request_received], call [method start], then call
 ## [method poll] every frame. Request limits default to 8 MiB bodies and
-## 10,000 headers and can be changed in the constructor.
+## 10,000 headers and can be changed through [code]Options[/code]. Handlers
+## must send their headers within [code]handler_timeout_ms[/code]; after that
+## the timeout no longer applies, so long streams are unaffected.
 class_name AsyncHttpServer
 extends RefCounted
 
@@ -762,6 +764,7 @@ class Response extends RefCounted:
 	var _no_body := false
 	var _outbox := PackedByteArray()
 	var _out_offset := 0
+	var _started_ms := -1
 
 
 	func _init(client: AsyncSocket.TcpClient) -> void:
@@ -994,6 +997,7 @@ class Response extends RefCounted:
 		_outbox.clear()
 		_out_offset = 0
 		_ended = true
+		close_after = true
 		if not _finished:
 			_finished = true
 			finished.emit()
@@ -1005,6 +1009,15 @@ class Response extends RefCounted:
 ## [method write_text] or [method write_json], and [method end] to finish.
 ## Without a [code]Content-Length[/code] header, HTTP/1.1 uses chunked encoding
 ## and HTTP/1.0 closes the connection after the end.
+##
+## An unrecoverable error finalizes the response, so the handler can simply
+## return instead of calling [method end].
+##
+## Writes are appended to an internal outbox and flushed immediately. If the
+## socket is full, the rest stays queued and is retried by
+## [code]AsyncHttpServer.poll()[/code]; [method end] only finishes once the
+## outbox drains. Writes do not block or apply backpressure, so yield between
+## large batches when the client may be slow.
 class Writer extends RefCounted:
 
 	## True while the writer can still accept data.
@@ -1042,11 +1055,14 @@ class Writer extends RefCounted:
 		if _response.headers.has('content-length'):
 			var raw := _response.headers.get_value('content-length')
 			if not raw.is_valid_int() or raw.to_int() < 0:
+				_response._abort()
 				return ERR_INVALID_PARAMETER
 			declared = raw.to_int()
 
 		var error := _response._send_headers(code)
 		if error != OK:
+			if not _response.headers_sent:
+				_response._abort()
 			return error
 
 		_started = true
@@ -1054,7 +1070,8 @@ class Writer extends RefCounted:
 		return OK
 
 
-	## Queues raw bytes.
+	## Queues raw bytes. Writing past [code]Content-Length[/code] finalizes the
+	## response and returns [code]ERR_INVALID_PARAMETER[/code].
 	func write(data: PackedByteArray) -> Error:
 		if _ended:
 			return ERR_UNAVAILABLE
@@ -1063,12 +1080,16 @@ class Writer extends RefCounted:
 		if _response._no_body or data.is_empty():
 			return OK
 		if _declared_length >= 0 and _written + data.size() > _declared_length:
+			end()
 			return ERR_INVALID_PARAMETER
 
 		var error := _response._write(data)
-		if error == OK:
-			_written += data.size()
-		return error
+		if error != OK:
+			_response._abort()
+			return error
+
+		_written += data.size()
+		return OK
 
 
 	## Queues a UTF-8 string.
@@ -1097,6 +1118,7 @@ class Writer extends RefCounted:
 
 		var error := _response._end()
 		if error != OK:
+			_response._abort()
 			return error
 		return ERR_INVALID_DATA if mismatch else OK
 
@@ -1186,15 +1208,41 @@ class SseStream extends RefCounted:
 signal request_received(request: Request, response: Response)
 
 
+## Default per-I/O timeout for parsing and body reads.
+const DEFAULT_IO_TIMEOUT_MS := 10_000
+## Default TLS handshake timeout, matching the listener default.
+const DEFAULT_HANDSHAKE_TIMEOUT_MS := AsyncSocket.TcpListener.DEFAULT_HANDSHAKE_TIMEOUT_MS
+## Default time a handler has to send its response headers.
+const DEFAULT_HANDLER_TIMEOUT_MS := 30_000
 ## Default maximum request body size, in bytes (8 MiB).
-const MAX_BODY := 8_388_608
+const DEFAULT_MAX_BODY := 8_388_608
 ## Default maximum number of request headers.
-const MAX_HEADERS := 10_000
+const DEFAULT_MAX_HEADERS := 10_000
+
+
+## Optional configuration for [AsyncHttpServer].
+##
+## Every field has a default; create one only when you need to change TLS,
+## timeouts or request limits.
+class Options extends RefCounted:
+	## TLS options, or null for plain HTTP.
+	var tls_options: TLSOptions = null
+	## Per-I/O timeout for parsing and body reads. [code]-1[/code] disables it.
+	var io_timeout_ms := DEFAULT_IO_TIMEOUT_MS
+	## TLS handshake timeout. [code]-1[/code] disables it.
+	var handshake_timeout_ms := DEFAULT_HANDSHAKE_TIMEOUT_MS
+	## Time a handler has to send its response headers. [code]0[/code] disables it.
+	var handler_timeout_ms := DEFAULT_HANDLER_TIMEOUT_MS
+	## Maximum request body size, in bytes.
+	var max_body := DEFAULT_MAX_BODY
+	## Maximum number of request headers.
+	var max_headers := DEFAULT_MAX_HEADERS
 
 
 var _socket: AsyncSocket.TcpListener
 var _responses: Array[Response] = []
-var _request_timeout_ms: int
+var _io_timeout_ms: int
+var _handler_timeout_ms: int
 var _max_body: int
 var _max_headers: int
 
@@ -1215,24 +1263,24 @@ var port: int:
 	get: return _socket.port
 
 
-## Creates the server. Call [method start] to bind and listen.
+## Creates the server with optional [param options].
 ##
-## [param request_timeout_ms] is used for parsing, body reads and the TLS
-## handshake. [param max_body] and [param max_headers] override the request
-## limits.
+## When [param options] is null, [code]Options.new()[/code] is used, so every
+## default applies. Call [method start] to bind and listen.
 func _init(
 	host: String,
 	port: int,
-	tls_options: TLSOptions = null,
-	request_timeout_ms := 10_000,
-	max_body := MAX_BODY,
-	max_headers := MAX_HEADERS
+	options: Options = null
 ) -> void:
-	_socket = AsyncSocket.TcpListener.new(host, port, tls_options, request_timeout_ms)
+	if options == null:
+		options = Options.new()
+
+	_socket = AsyncSocket.TcpListener.new(host, port, options.tls_options, options.handshake_timeout_ms)
 	_socket.client_connected.connect(_handle_connect)
-	_request_timeout_ms = request_timeout_ms
-	_max_body = maxi(max_body, 0)
-	_max_headers = maxi(max_headers, 0)
+	_io_timeout_ms = options.io_timeout_ms
+	_handler_timeout_ms = maxi(options.handler_timeout_ms, 0)
+	_max_body = maxi(options.max_body, 0)
+	_max_headers = maxi(options.max_headers, 0)
 
 
 ## Starts listening. Returns [constant OK], or [constant ERR_ALREADY_IN_USE] if
@@ -1251,12 +1299,25 @@ func stop() -> void:
 func poll(budget_ms: int = 0) -> void:
 	_socket.poll(budget_ms)
 
-	for response in _responses.duplicate():
-		if not response.is_finished:
-			response.flush()
-
+	var now := Time.get_ticks_msec()
 	for i in range(_responses.size() - 1, -1, -1):
-		if _responses[i].is_finished:
+		var response: Response = _responses[i]
+		if response.is_finished:
+			_responses.remove_at(i)
+			continue
+
+		if (
+			_handler_timeout_ms > 0
+			and not response.headers_sent
+			and response._started_ms >= 0
+			and now - response._started_ms >= _handler_timeout_ms
+		):
+			response._abort()
+			_responses.remove_at(i)
+			continue
+
+		response.flush()
+		if response.is_finished:
 			_responses.remove_at(i)
 
 
@@ -1282,7 +1343,7 @@ func _handle_request(reader: Reader) -> bool:
 
 	# https://tools.ietf.org/html/rfc7230#section-3.5
 	for i in 2:
-		result = await reader.read_line(_request_timeout_ms)
+		result = await reader.read_line(_io_timeout_ms)
 		if result[0] != OK:
 			if result[0] == ERR_INVALID_DATA:
 				response.send_status(431)
@@ -1311,7 +1372,7 @@ func _handle_request(reader: Reader) -> bool:
 	# headers
 	var count := 0
 	while true:
-		result = await reader.read_line(_request_timeout_ms)
+		result = await reader.read_line(_io_timeout_ms)
 		if result[0] != OK:
 			if result[0] == ERR_INVALID_DATA:
 				response.send_status(431)
@@ -1374,7 +1435,7 @@ func _handle_request(reader: Reader) -> bool:
 			return false
 		framing = Body.Framing.CONTENT_LENGTH
 
-	request.body = Body.new(reader, framing, content_length, _max_body, _request_timeout_ms)
+	request.body = Body.new(reader, framing, content_length, _max_body, _io_timeout_ms)
 
 	if request.headers.has('expect'):
 		if request.headers.get_value('expect').find('100-continue') == -1:
@@ -1387,6 +1448,7 @@ func _handle_request(reader: Reader) -> bool:
 		response.send_status(404)
 		return false
 
+	response._started_ms = Time.get_ticks_msec()
 	_responses.append(response)
 	request_received.emit(request, response)
 	if not response.is_finished:
