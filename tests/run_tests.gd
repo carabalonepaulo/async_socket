@@ -58,7 +58,7 @@ func _test_connect_refused() -> void:
 	_track(client)
 
 	var port := _closed_port()
-	var error: int = await client.connect_to_host('127.0.0.1', port, 250)
+	var error: int = await client.connect_to_host('127.0.0.1', port, null, 250)
 
 	_check(error == ERR_CANT_CONNECT or error == ERR_TIMEOUT, 'connect to a closed port returns an error')
 	_check(client.state == AsyncSocket.TcpClient.State.ERROR, 'client state is ERROR after a refused connect')
@@ -74,13 +74,14 @@ func _test_echo() -> void:
 	_check(server.capacity >= 1, 'listener capacity reports allocated slots')
 	_track(server)
 
-	var server_state := {'connected': 0, 'disconnected': 0, 'client': null}
+	var server_state := {'connected': 0, 'disconnected': 0, 'client': null, 'gone': null}
 	server.client_connected.connect(func(client: AsyncSocket.TcpClient) -> void:
 		server_state.connected += 1
 		server_state.client = client
 		_echo_server(client))
-	server.client_disconnected.connect(func(_client: AsyncSocket.TcpClient) -> void:
-		server_state.disconnected += 1)
+	server.client_disconnected.connect(func(client: AsyncSocket.TcpClient) -> void:
+		server_state.disconnected += 1
+		server_state.gone = client)
 
 	var client := AsyncSocket.TcpClient.new()
 	_track(client)
@@ -90,7 +91,7 @@ func _test_echo() -> void:
 	client.disconnected.connect(func() -> void:
 		client_state.disconnected += 1)
 
-	var error: int = await client.connect_to_host('127.0.0.1', server.port, 1000)
+	var error: int = await client.connect_to_host('127.0.0.1', server.port, null, 1000)
 	_check(error == OK, 'connect_to_host returns OK')
 	_check(client.state == AsyncSocket.TcpClient.State.CONNECTED, 'client state is CONNECTED')
 	_check(client.is_connected_to_host, 'is_connected_to_host is true')
@@ -98,7 +99,7 @@ func _test_echo() -> void:
 	_check(client.peer_port == server.port, 'peer port matches the listener')
 	_check(client_state.connected == 1, 'connected signal emitted once')
 
-	var second_connect: int = await client.connect_to_host('127.0.0.1', server.port, 1000)
+	var second_connect: int = await client.connect_to_host('127.0.0.1', server.port, null, 1000)
 	_check(second_connect == ERR_ALREADY_IN_USE, 'connecting an already connected client returns ERR_ALREADY_IN_USE')
 
 	var accepted := await _wait_until(func() -> bool: return server_state.client != null)
@@ -123,6 +124,8 @@ func _test_echo() -> void:
 
 	var server_notified := await _wait_until(func() -> bool: return server_state.disconnected == 1)
 	_check(server_notified, 'server emits client_disconnected once')
+	_check(server_state.gone.peer_address == '127.0.0.1', 'peer address survives disconnect')
+	_check(server_state.gone.peer_port > 0, 'peer port survives disconnect')
 
 
 func _test_peer_close_during_recv() -> void:
@@ -138,7 +141,7 @@ func _test_peer_close_during_recv() -> void:
 
 	var client := AsyncSocket.TcpClient.new()
 	_track(client)
-	var error: int = await client.connect_to_host('127.0.0.1', server.port, 1000)
+	var error: int = await client.connect_to_host('127.0.0.1', server.port, null, 1000)
 	_check(error == OK, 'client connected')
 	await _wait_until(func() -> bool: return server_state.client != null)
 
@@ -163,7 +166,7 @@ func _test_recv_timeout_recovery() -> void:
 
 	var client := AsyncSocket.TcpClient.new()
 	_track(client)
-	var error: int = await client.connect_to_host('127.0.0.1', server.port, 1000)
+	var error: int = await client.connect_to_host('127.0.0.1', server.port, null, 1000)
 	_check(error == OK, 'client connected')
 	await _wait_until(func() -> bool: return server_state.client != null)
 
@@ -198,7 +201,7 @@ func _test_concurrent_recv() -> void:
 
 	var client := AsyncSocket.TcpClient.new()
 	_track(client)
-	var error: int = await client.connect_to_host('127.0.0.1', server.port, 1000)
+	var error: int = await client.connect_to_host('127.0.0.1', server.port, null, 1000)
 	_check(error == OK, 'client connected')
 	await _wait_until(func() -> bool: return server_state.client != null)
 
@@ -229,7 +232,7 @@ func _test_injected_poll_clock() -> void:
 
 	var client := AsyncSocket.TcpClient.new()
 	_track(client)
-	var error: int = await client.connect_to_host('127.0.0.1', server.port, 1000)
+	var error: int = await client.connect_to_host('127.0.0.1', server.port, null, 1000)
 	_check(error == OK, 'client connected')
 	await _wait_until(func() -> bool: return server_state.client != null)
 
@@ -262,7 +265,7 @@ func _test_recv_some() -> void:
 
 	var client := AsyncSocket.TcpClient.new()
 	_track(client)
-	var error: int = await client.connect_to_host('127.0.0.1', server.port, 1000)
+	var error: int = await client.connect_to_host('127.0.0.1', server.port, null, 1000)
 	_check(error == OK, 'client connected')
 	await _wait_until(func() -> bool: return server_state.client != null)
 
@@ -304,9 +307,12 @@ func _test_listener_stop_restart() -> void:
 		return
 	_track(server)
 
+	var duplicate_start: int = server.start()
+	_check(duplicate_start == ERR_ALREADY_IN_USE, 'starting a listening listener returns ERR_ALREADY_IN_USE')
+
 	var client := AsyncSocket.TcpClient.new()
 	_track(client)
-	var error: int = await client.connect_to_host('127.0.0.1', server.port, 1000)
+	var error: int = await client.connect_to_host('127.0.0.1', server.port, null, 1000)
 	_check(error == OK, 'client connected')
 	await _wait_until(func() -> bool: return server.client_count == 1)
 
@@ -323,7 +329,7 @@ func _test_listener_stop_restart() -> void:
 
 	var client2 := AsyncSocket.TcpClient.new()
 	_track(client2)
-	var error2: int = await client2.connect_to_host('127.0.0.1', server.port, 1000)
+	var error2: int = await client2.connect_to_host('127.0.0.1', server.port, null, 1000)
 	_check(error2 == OK, 'client connects after restart')
 	await _wait_until(func() -> bool: return server.client_count == 1)
 	_check(server.client_count == 1, 'restarted listener accepts clients')
@@ -346,7 +352,7 @@ func _test_stop_from_disconnect_handler() -> void:
 
 	var client := AsyncSocket.TcpClient.new()
 	_track(client)
-	var error: int = await client.connect_to_host('127.0.0.1', server.port, 1000)
+	var error: int = await client.connect_to_host('127.0.0.1', server.port, null, 1000)
 	_check(error == OK, 'client connected')
 	await _wait_until(func() -> bool: return server.client_count == 1)
 
@@ -368,7 +374,7 @@ func _test_idle_poll_budget() -> void:
 
 	var client := AsyncSocket.TcpClient.new()
 	_track(client)
-	var error: int = await client.connect_to_host('127.0.0.1', server.port, 1000)
+	var error: int = await client.connect_to_host('127.0.0.1', server.port, null, 1000)
 	_check(error == OK, 'client connected')
 	await _wait_until(func() -> bool: return server.client_count == 1)
 

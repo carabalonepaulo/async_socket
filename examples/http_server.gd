@@ -13,7 +13,7 @@ var _server: AsyncHttpServer
 
 
 func _ready() -> void:
-	_server = AsyncHttpServer.new(PORT)
+	_server = AsyncHttpServer.new('0.0.0.0', PORT)
 	_server.request_received.connect(_on_request)
 
 	var error := _server.start()
@@ -68,7 +68,7 @@ func _on_request(req: AsyncHttpServer.Request, res: AsyncHttpServer.Response) ->
 			if res.send_headers(200) != OK:
 				return
 			for i in 5:
-				if res.write(('line %d\n' % i).to_utf8_buffer()) != OK:
+				if res.write_text('line %d\n' % i) != OK:
 					return
 				await get_tree().create_timer(0.25).timeout
 			res.end()

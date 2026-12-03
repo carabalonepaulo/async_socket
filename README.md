@@ -38,12 +38,12 @@ directly. Release archives contain only `addons/`, thanks to the
 
 ```gdscript
 # Connect and wait for the poll-driven result.
-# Pass TLSOptions as the last argument for TLS.
+# Pass TLSOptions for TLS; the timeout comes last.
 func connect_to_host(
     host: String,
     port: int,
-    timeout_ms: int = 5000,
-    tls_options: TLSOptions = null
+    tls_options: TLSOptions = null,
+    timeout_ms: int = 5000
 ) -> Error
 
 # Wrap an already connected StreamPeerTCP. Returns null if it is not connected.
@@ -53,7 +53,7 @@ static func from_stream(stream: StreamPeerTCP) -> TcpClient
 static func from_tls_stream(stream: StreamPeerTLS) -> TcpClient
 
 # Request a disconnect. The disconnected signal is emitted by the next poll().
-func disconnect_from_host() -> Error
+func disconnect_from_host() -> void
 
 # One non-blocking write attempt. Partial sends are normal.
 # Returns [Error, bytes_written].
@@ -114,6 +114,7 @@ signal client_disconnected(client: TcpClient)
 The listener owns and polls its clients. Do not call `poll()` on a client that
 came from `client_connected`.
 
+`start()` returns `ERR_ALREADY_IN_USE` if the listener is already running.
 `stop()` closes all clients and releases their slots. `client_disconnected`
 signals are delivered by subsequent `poll()` calls.
 
@@ -160,7 +161,7 @@ Use any HTTP client to exercise the routes.
 ### AsyncHttpServer
 
 ```gdscript
-var server := AsyncHttpServer.new(8080, 10_000)
+var server := AsyncHttpServer.new('0.0.0.0', 8080)
 server.request_received.connect(_on_request)
 server.start()
 
@@ -168,7 +169,7 @@ func _process(_delta: float) -> void:
     server.poll(2)
 ```
 
-`AsyncHttpServer.new(port, request_timeout_ms := 10_000, tls_options: TLSOptions = null)`.
+`AsyncHttpServer.new(host, port, tls_options := null, request_timeout_ms := 10_000, max_body := MAX_BODY, max_headers := MAX_HEADERS)`.
 `request_received(request, response)` is emitted after the headers are parsed,
 before the body is read.
 
@@ -187,14 +188,22 @@ Ordered and case-insensitive. Duplicates are preserved.
 ```gdscript
 headers.get_value('content-type')
 headers.get_all('cookie')
+headers.find('content-type')
 headers.has('content-length')
 headers.has_token('connection', 'keep-alive')
 headers.set_value('content-type', 'text/plain')
 headers.add('set-cookie', 'a=1')
 headers.remove('x-debug')
 headers.keys()
+headers.items()
 headers.validate()
+
+for header in headers: # insertion order, duplicates included
+    print(header.key, ': ', header.value)
 ```
+
+Iteration yields `Headers.Header` entries. Use `items()` when you need to
+mutate the headers while looping, since it returns a copy of the entry list.
 
 Header names and values are validated before responses are sent, rejecting
 CR/LF injection and malformed names.
@@ -207,7 +216,7 @@ await request.body.read_all(5000)
 await request.body.discard(5000)
 await request.body.get_text(5000)
 await request.body.get_json(5000)
-request.body.is_complete()
+request.body.is_complete
 request.body.framing   # NONE, CONTENT_LENGTH, CHUNKED
 request.body.remaining # -1 for chunked
 ```
@@ -218,6 +227,10 @@ server request timeout. All of them return
 `[Error, PackedByteArray/String/Variant?]`. The server never pre-reads the body.
 If the handler responds without consuming it, the connection closes after the
 response.
+
+Chunked bodies return at most 64 KB per `read_some()` call. That is an internal
+bound for parsing chunk framing, not a socket limit, so `max_size` may not be
+reached in one call.
 
 ### AsyncHttpServer.Response
 
@@ -232,13 +245,16 @@ Streaming:
 ```gdscript
 response.headers.set_value('content-type', 'text/plain')
 response.send_headers(200)
-response.write('chunk\n'.to_utf8_buffer())
+response.write_text('chunk\n')
 response.end()
 ```
 
 - `send()` uses `Content-Length`.
 - `send_headers()` without a length uses chunked on HTTP/1.1.
-- `write()` is queued and drained on `poll`; partial sends are retried.
+- `write()` and `write_text()` are queued and drained on `poll`; partial sends are retried.
+- `send()`, `send_headers()`, `end()`, `write()` and `write_text()` return `Error`.
+  `end()` requires `send_headers()` and returns `ERR_UNCONFIGURED` otherwise.
+- `Response.body` is the raw payload buffer, while `request.body` is a streaming reader.
 - `finished` is emitted only after all bytes are sent.
 - `HEAD` suppresses the body but keeps `Content-Length`.
 - `204` and `304` send no body and no `Content-Length`.
@@ -259,6 +275,9 @@ sse.close()
 - header count: 10,000
 - request body: 8 MB
 - request timeout: 10 seconds by default
+
+The header count and body size defaults can be overridden with the
+`max_headers` and `max_body` constructor arguments.
 
 Duplicate `Content-Length`, invalid `Content-Length`, and
 `Transfer-Encoding` plus `Content-Length` are rejected.
@@ -287,7 +306,6 @@ var client := AsyncSocket.TcpClient.new()
 var error := await client.connect_to_host(
     'example.com',
     443,
-    5000,
     TLSOptions.client()
 )
 ```
@@ -301,7 +319,7 @@ var client_tls := TLSOptions.client(cert)
 HTTP server:
 
 ```gdscript
-var server := AsyncHttpServer.new(8443, 10_000, server_tls)
+var server := AsyncHttpServer.new('0.0.0.0', 8443, server_tls)
 ```
 
 `client_connected` is emitted only after the TLS handshake completes. The
@@ -407,7 +425,7 @@ headers-before-body, `Connection: close`, limits, header validation and
 HEAD/204/304. TLS coverage generates a self-signed certificate at runtime and
 tests both the core socket and HTTPS.
 
-Current counts: core **69**, HTTP **112**.
+Current counts: core **72**, HTTP **135**.
 
 Note: Godot's `HTTPRequest` does not complete correctly for bodyless 204/304
 responses without `Content-Length`; those are covered by the raw client. The

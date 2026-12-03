@@ -47,8 +47,8 @@ HTTP/1.1 server. This release is **not API compatible** with 1.x.
 - **Breaking:** `connect_to_host()` now takes `timeout_ms` and `tls_options`.
 - **Breaking:** `recv()` now takes a timeout and only reads when the full
   requested size is available, so a timeout never consumes buffered bytes.
-- **Breaking:** `disconnect_from_host()` returns `Error` and completes on the
-  next `poll()` instead of awaiting the `disconnected` signal.
+- **Breaking:** `disconnect_from_host()` returns void and completes on the next
+  `poll()` instead of awaiting the `disconnected` signal.
 - **Breaking:** minimum Godot version is now 4.7 (was 4.4).
 - A second concurrent `recv()` fails immediately with `ERR_BUSY`.
 

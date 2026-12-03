@@ -23,9 +23,12 @@ func _run_all() -> void:
 	await _test('SSE incremental', _test_sse_incremental)
 	await _test('headers before body', _test_headers_before_body)
 	await _test('connection close', _test_connection_close)
+	await _test('HTTP version', _test_http_version)
 	await _test('header timeout', _test_header_timeout)
 	await _test('limits and framing', _test_limits)
 	await _test('header validation', _test_header_validation)
+	await _test('header iteration', _test_header_iteration)
+	await _test('negative sizes', _test_negative_sizes)
 	await _test('HEAD/204/304', _test_no_body)
 	await _test('TLS socket', _test_tls_socket)
 	await _test('TLS HTTP', _test_tls_http)
@@ -33,7 +36,7 @@ func _run_all() -> void:
 
 func _before_test() -> void:
 	_port = TestNet.free_port()
-	_server = AsyncHttpServer.new(_port, 1000)
+	_server = AsyncHttpServer.new('127.0.0.1', _port, null, 1000)
 	_server.request_received.connect(_on_request)
 
 	var error := _server.start()
@@ -65,8 +68,8 @@ func _on_request(req: AsyncHttpServer.Request, res: AsyncHttpServer.Response) ->
 			res.headers.set_value('content-type', 'text/plain')
 			if res.send_headers(200) != OK:
 				return
-			res.write('a'.to_utf8_buffer())
-			res.write('b'.to_utf8_buffer())
+			res.write_text('a')
+			res.write_text('b')
 			res.end()
 		'/sse':
 			var sse := AsyncHttpServer.SseStream.new(res)
@@ -339,6 +342,16 @@ func _test_connection_close() -> void:
 	_check(closed, 'server closes the connection')
 
 
+func _test_http_version() -> void:
+	var one_zero := await _raw_exchange('GET / HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n')
+	_check(one_zero['error'] == OK and one_zero['status'] == 200, 'HTTP/1.0 request succeeds')
+	_check(one_zero['version'] == 'HTTP/1.0', 'status line stays on HTTP/1.0')
+
+	var one_one := await _raw_exchange('GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n')
+	_check(one_one['error'] == OK and one_one['status'] == 200, 'HTTP/1.1 request succeeds')
+	_check(one_one['version'] == 'HTTP/1.1', 'status line stays on HTTP/1.1')
+
+
 func _test_header_timeout() -> void:
 	var raw := await _raw_connect()
 	var client: AsyncSocket.TcpClient = raw['client']
@@ -407,6 +420,59 @@ func _test_header_validation() -> void:
 	_check(bad_value.validate() != OK, 'CRLF in header value fails validation')
 
 
+func _test_header_iteration() -> void:
+	var headers := AsyncHttpServer.Headers.new()
+	headers.add('Set-Cookie', 'a=1')
+	headers.add('X-Test', 'one')
+	headers.add('set-cookie', 'b=2')
+
+	var seen: Array[String] = []
+	for header in headers:
+		seen.append('%s=%s' % [header.key, header.value])
+	_check(seen.size() == 3, 'iterator yields every entry')
+	_check(seen[0] == 'Set-Cookie=a=1', 'iterator keeps insertion order')
+	_check(seen[2] == 'set-cookie=b=2', 'iterator keeps duplicates')
+
+	var first := headers.find('set-cookie')
+	_check(first != null and first.value == 'a=1', 'find returns the first matching entry')
+	_check(first.key == 'Set-Cookie', 'find keeps the original key casing')
+	_check(headers.find('missing') == null, 'find returns null when absent')
+
+	var pairs := 0
+	for _outer in headers:
+		for _inner in headers:
+			pairs += 1
+	_check(pairs == 9, 'iterator supports nested loops')
+
+	var snapshot := headers.items()
+	_check(snapshot.size() == 3, 'items returns every entry')
+	headers.remove('x-test')
+	_check(snapshot.size() == 3, 'items is a copy of the entry list')
+	_check(headers.size() == 2, 'removing a header does not touch the snapshot')
+
+	var empty := AsyncHttpServer.Headers.new()
+	var count := 0
+	for _header in empty:
+		count += 1
+	_check(count == 0, 'empty headers iterate zero times')
+
+
+func _test_negative_sizes() -> void:
+	var reader: AsyncHttpServer.Reader = AsyncHttpServer.Reader.new(AsyncSocket.TcpClient.new())
+
+	var some: Array = await reader.read_some(-1)
+	_check(some[0] == ERR_INVALID_PARAMETER, 'Reader.read_some rejects a negative size')
+
+	var exact: Array = await reader.read_exact(-1)
+	_check(exact[0] == ERR_INVALID_PARAMETER, 'Reader.read_exact rejects a negative size')
+
+	var body: AsyncHttpServer.Body = AsyncHttpServer.Body.new(
+		reader, AsyncHttpServer.Body.Framing.NONE, 0, AsyncHttpServer.MAX_BODY, 1000
+	)
+	var body_some: Array = await body.read_some(-1)
+	_check(body_some[0] == ERR_INVALID_PARAMETER, 'Body.read_some rejects a negative size')
+
+
 func _test_no_body() -> void:
 	var head := await _request('/', HTTPClient.METHOD_HEAD)
 	_check(head[0] == HTTPRequest.RESULT_SUCCESS, 'HEAD result is success')
@@ -471,8 +537,8 @@ func _test_tls_socket() -> void:
 	var connect_error: int = await client.connect_to_host(
 		'127.0.0.1',
 		tls_port,
-		5000,
-		_tls_client_options
+		_tls_client_options,
+		5000
 	)
 	_check(connect_error == OK, 'TLS client connected')
 	_check(client.state == AsyncSocket.TcpClient.State.CONNECTED, 'TLS client is connected')
@@ -487,7 +553,7 @@ func _test_tls_socket() -> void:
 
 func _test_tls_http() -> void:
 	var tls_port := TestNet.free_port()
-	var tls_server := AsyncHttpServer.new(tls_port, 1000, _tls_server_options)
+	var tls_server := AsyncHttpServer.new('127.0.0.1', tls_port, _tls_server_options, 1000)
 	tls_server.request_received.connect(_on_request)
 	_track(tls_server)
 
@@ -517,7 +583,7 @@ func _raw_connect() -> Dictionary:
 	var client := AsyncSocket.TcpClient.new()
 	_track(client)
 
-	var error: int = await client.connect_to_host('127.0.0.1', _port, 2000)
+	var error: int = await client.connect_to_host('127.0.0.1', _port, null, 2000)
 	_check(error == OK, 'raw client connected')
 
 	return {'client': client, 'reader': AsyncHttpServer.Reader.new(client)}
@@ -559,11 +625,14 @@ func _raw_request(
 func _read_raw_headers(reader: AsyncHttpServer.Reader) -> Dictionary:
 	var status_result := await reader.read_line(5000)
 	if status_result[0] != OK:
-		return {'error': status_result[0], 'status': 0, 'headers': PackedStringArray()}
+		return {'error': status_result[0], 'status': 0, 'version': '', 'headers': PackedStringArray()}
 
 	var status_line: String = status_result[1]
 	var parts := status_line.split(' ')
+	var version := ''
 	var status := 0
+	if parts.size() > 0:
+		version = parts[0]
 	if parts.size() > 1:
 		status = parts[1].to_int()
 
@@ -572,20 +641,20 @@ func _read_raw_headers(reader: AsyncHttpServer.Reader) -> Dictionary:
 	while true:
 		var line_result: Array = await reader.read_line(5000)
 		if line_result[0] != OK:
-			return {'error': line_result[0], 'status': status, 'headers': headers}
+			return {'error': line_result[0], 'status': status, 'version': version, 'headers': headers}
 
 		var line: String = line_result[1]
 		if line.is_empty():
 			break
 		headers.append(line)
 
-	return {'error': OK, 'status': status, 'headers': headers}
+	return {'error': OK, 'status': status, 'version': version, 'headers': headers}
 
 
 func _read_raw_response(reader: AsyncHttpServer.Reader) -> Dictionary:
 	var head := await _read_raw_headers(reader)
 	if head['error'] != OK:
-		return {'error': head['error'], 'status': 0, 'headers': PackedStringArray(), 'body': PackedByteArray()}
+		return {'error': head['error'], 'status': 0, 'version': '', 'headers': PackedStringArray(), 'body': PackedByteArray()}
 
 	var content_length := 0
 	var has_length := false
@@ -600,10 +669,10 @@ func _read_raw_response(reader: AsyncHttpServer.Reader) -> Dictionary:
 	if has_length and content_length > 0:
 		var body_result: Array = await reader.read_exact(content_length, 5000)
 		if body_result[0] != OK:
-			return {'error': body_result[0], 'status': head['status'], 'headers': head['headers'], 'body': body}
+			return {'error': body_result[0], 'status': head['status'], 'version': head['version'], 'headers': head['headers'], 'body': body}
 		body = body_result[1]
 
-	return {'error': OK, 'status': head['status'], 'headers': head['headers'], 'body': body}
+	return {'error': OK, 'status': head['status'], 'version': head['version'], 'headers': head['headers'], 'body': body}
 
 
 func _read_raw_until(reader: AsyncHttpServer.Reader, marker: PackedByteArray, timeout_ms: int) -> Dictionary:

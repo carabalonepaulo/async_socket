@@ -19,28 +19,26 @@ class TcpClient extends RefCounted:
     var is_connected_to_host: bool:
         get: return _state == State.CONNECTED
 
-    var state: int:
+    var state: State:
         get: return _state
 
+    ## Remote address. Cached, so it is still available after disconnecting.
     var peer_address: String:
-        get:
-            if _state != State.CONNECTED or _tcp == null:
-                return ''
-            return _tcp.get_connected_host()
+        get: return _peer_address
 
+    ## Remote port. Cached, so it is still available after disconnecting.
     var peer_port: int:
-        get:
-            if _state != State.CONNECTED or _tcp == null:
-                return 0
-            return _tcp.get_connected_port()
+        get: return _peer_port
 
     var _tcp: StreamPeerTCP
     var _tls: StreamPeerTLS
     var _stream: StreamPeer
     var _tls_options: TLSOptions
     var _host := ''
+    var _peer_address := ''
+    var _peer_port := 0
     var _tls_handshaking := false
-    var _state := State.CLOSED
+    var _state: State = State.CLOSED
     var _connected_emitted := false
     var _disconnected_emitted := false
 
@@ -77,6 +75,8 @@ class TcpClient extends RefCounted:
         client._stream = stream
         client._state = State.CONNECTED
         client._connected_emitted = true
+        client._peer_address = stream.get_connected_host()
+        client._peer_port = stream.get_connected_port()
         return client
 
 
@@ -99,6 +99,8 @@ class TcpClient extends RefCounted:
 
         if client._tcp != null:
             client._tcp.set_no_delay(true)
+            client._peer_address = client._tcp.get_connected_host()
+            client._peer_port = client._tcp.get_connected_port()
 
         return client
 
@@ -109,8 +111,8 @@ class TcpClient extends RefCounted:
     func connect_to_host(
         host: String,
         port: int,
-        timeout_ms: int = 5000,
-        tls_options: TLSOptions = null
+        tls_options: TLSOptions = null,
+        timeout_ms: int = 5000
     ) -> Error:
         if _state == State.CONNECTING or _state == State.CONNECTED or _state == State.CLOSING:
             return ERR_ALREADY_IN_USE
@@ -122,6 +124,8 @@ class TcpClient extends RefCounted:
         _stream = _tcp
         _tls_options = tls_options
         _host = host
+        _peer_address = ''
+        _peer_port = 0
         _tls_handshaking = false
         _state = State.CONNECTING
         _connected_emitted = false
@@ -143,13 +147,12 @@ class TcpClient extends RefCounted:
 
     ## Requests a disconnect. [signal disconnected] is emitted by the next
     ## poll(). This call does not wait for it.
-    func disconnect_from_host() -> Error:
+    func disconnect_from_host() -> void:
         if _state == State.CLOSED or _state == State.CLOSING:
-            return OK
+            return
 
         _state = State.CLOSING
         _disconnect_stream()
-        return OK
 
 
     ## Sends as much of [param buffer] as possible right now.
@@ -312,6 +315,9 @@ class TcpClient extends RefCounted:
         _connecting = false
         _tls_handshaking = false
         _connect_started_ms = -1
+        if _tcp != null:
+            _peer_address = _tcp.get_connected_host()
+            _peer_port = _tcp.get_connected_port()
         connected.emit()
         _connect_done.emit(OK)
 
@@ -514,10 +520,11 @@ class TcpListener extends RefCounted:
         _pending_tls = []
 
 
-    ## Starts listening. Calling it while already listening is a no-op.
+    ## Starts listening. Returns [code]ERR_ALREADY_IN_USE[/code] if it is
+    ## already listening.
     func start() -> Error:
         if _listener != null:
-            return OK
+            return ERR_ALREADY_IN_USE
 
         var listener := TCPServer.new()
         var error := listener.listen(_port, _host)

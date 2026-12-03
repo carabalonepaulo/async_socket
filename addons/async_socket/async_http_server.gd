@@ -78,6 +78,13 @@ class Headers extends RefCounted:
 		return result
 
 
+	## Returns the first entry for [param key] (case-insensitive), or null if
+	## absent. Unlike [method get_value], this keeps the original key casing.
+	func find(key: String) -> Header:
+		var index := _find(key)
+		return null if index == -1 else _entries[index]
+
+
 	func has(key: String) -> bool:
 		return _find(key) != -1
 
@@ -97,7 +104,7 @@ class Headers extends RefCounted:
 
 
 	## Adds a value. APPEND keeps duplicates; REPLACE behaves like [method set_value].
-	func add(key: String, value: String, mode := AddMode.APPEND) -> void:
+	func add(key: String, value: String, mode: AddMode = AddMode.APPEND) -> void:
 		match mode:
 			AddMode.IF_ABSENT:
 				if not has(key):
@@ -145,6 +152,32 @@ class Headers extends RefCounted:
 		return result
 
 
+	## Iterates entries in order, duplicates included.
+	##
+	## [codeblock]
+	## for header in request.headers:
+	##     print(header.key, ': ', header.value)
+	## [/codeblock]
+	func _iter_init(iter: Array) -> bool:
+		iter[0] = 0
+		return not _entries.is_empty()
+
+
+	func _iter_next(iter: Array) -> bool:
+		iter[0] += 1
+		return iter[0] < _entries.size()
+
+
+	func _iter_get(iter: Variant) -> Header:
+		return _entries[iter]
+
+
+	## Returns the entries as an array, in order. The array is a copy, but the
+	## Header objects are the same instances.
+	func items() -> Array[Header]:
+		return _entries.duplicate()
+
+
 	## Serializes one "Key: value" line per entry, preserving duplicates.
 	func to_lines() -> PackedStringArray:
 		var lines := PackedStringArray()
@@ -153,6 +186,7 @@ class Headers extends RefCounted:
 		return lines
 
 
+	## Returns the number of entries, including duplicates.
 	func size() -> int:
 		return _entries.size()
 
@@ -262,7 +296,9 @@ class Reader extends RefCounted:
 
 	## Reads at most max_size bytes. Returns [Error, PackedByteArray?].
 	func read_some(max_size: int, timeout_ms: int = -1) -> Array:
-		if max_size <= 0:
+		if max_size < 0:
+			return [ERR_INVALID_PARAMETER, null]
+		if max_size == 0:
 			return [OK, PackedByteArray()]
 
 		if not _buffer.is_empty():
@@ -276,7 +312,9 @@ class Reader extends RefCounted:
 
 	## Reads exactly size bytes. Returns [Error, PackedByteArray?].
 	func read_exact(size: int, timeout_ms: int = -1) -> Array:
-		if size <= 0:
+		if size < 0:
+			return [ERR_INVALID_PARAMETER, null]
+		if size == 0:
 			return [OK, PackedByteArray()]
 
 		var output := PackedByteArray()
@@ -316,6 +354,10 @@ class Body extends RefCounted:
 	var framing: Framing = Framing.NONE
 	var remaining: int = 0
 
+	## True once the whole body has been consumed.
+	var is_complete: bool:
+		get: return _complete
+
 	var _reader: Reader
 	var _max_body: int
 	var _default_timeout_ms: int
@@ -348,14 +390,15 @@ class Body extends RefCounted:
 				_complete = true
 
 
-	func is_complete() -> bool:
-		return _complete
-
-
 	## Reads at most max_size body bytes. Returns [Error, PackedByteArray?].
 	## A timeout leaves the framing state intact so the caller can retry.
+	## Chunked bodies return at most [constant READ_CHUNK] bytes per call,
+	## regardless of [param max_size], because chunk framing is parsed between
+	## reads. This is an internal bound, not a socket limit.
 	func read_some(max_size: int, timeout_ms: int = -1) -> Array:
-		if max_size <= 0:
+		if max_size < 0:
+			return [ERR_INVALID_PARAMETER, null]
+		if max_size == 0:
 			return [OK, PackedByteArray()]
 		if _complete:
 			return [OK, PackedByteArray()]
@@ -548,7 +591,7 @@ class Response extends RefCounted:
 
 		300: "Multiple Choices",
 		301: "Moved Permanently",
-		302: "Found (Previously 'Moved Temporarily')",
+		302: "Found",
 		303: "See Other",
 		304: "Not Modified",
 		305: "Use Proxy",
@@ -608,6 +651,10 @@ class Response extends RefCounted:
 	var headers_sent: bool:
 		get: return _headers_sent
 
+	## True once every queued byte has been sent.
+	var is_finished: bool:
+		get: return _finished
+
 	var _client: AsyncSocket.TcpClient
 	var _headers_sent := false
 	var _ended := false
@@ -622,15 +669,16 @@ class Response extends RefCounted:
 		_client = client
 
 
-	## Reads the remaining body as text into the response body as UTF-8.
+	## Sets [member body] to [param text] encoded as UTF-8.
 	func set_body_text(text: String) -> void:
 		body = text.to_utf8_buffer()
 
 
 	## One-shot response: sends headers with Content-Length and [member body].
-	func send(code := 200) -> void:
+	## Returns [code]ERR_ALREADY_IN_USE[/code] if the response already finished.
+	func send(code := 200) -> Error:
 		if _ended or _finished:
-			return
+			return ERR_ALREADY_IN_USE
 
 		_no_body = suppress_body or code == 204 or code == 304
 
@@ -640,13 +688,14 @@ class Response extends RefCounted:
 		elif not headers.has('content-length'):
 			headers.set_value('Content-Length', str(body.size()))
 
-		if send_headers(code) != OK:
-			return
+		var error := send_headers(code)
+		if error != OK:
+			return error
 
 		if not _no_body and not body.is_empty():
 			_queue(body)
 
-		end()
+		return end()
 
 
 	## Streaming headers. If neither Content-Length nor Transfer-Encoding is set,
@@ -717,14 +766,21 @@ class Response extends RefCounted:
 		return OK
 
 
-	## Ends a streaming response and flushes the final bytes.
-	func end() -> void:
-		if _ended:
-			return
+	## Writes a UTF-8 string to a streaming response.
+	## Requires [method send_headers].
+	func write_text(text: String) -> Error:
+		return write(text.to_utf8_buffer())
 
+
+	## Ends a streaming response and flushes the final bytes.
+	## Requires [method send_headers]; returns [code]ERR_UNCONFIGURED[/code]
+	## when headers were not sent, and [code]ERR_ALREADY_IN_USE[/code] when the
+	## response already ended.
+	func end() -> Error:
+		if _ended:
+			return ERR_ALREADY_IN_USE
 		if not _headers_sent:
-			if send_headers(200) != OK:
-				return
+			return ERR_UNCONFIGURED
 
 		_ended = true
 
@@ -734,25 +790,29 @@ class Response extends RefCounted:
 			_flush()
 
 		_maybe_finish()
+		return OK
 
 
 	## Sends a final status-only response (used for parser errors).
-	func send_status(code: int) -> void:
+	func send_status(code: int) -> Error:
 		if code == 100:
 			if not _headers_sent:
-				_client.send(('HTTP/1.1 100 Continue' + CRLF + CRLF).to_ascii_buffer())
-			return
+				var head := 'HTTP/%s 100 Continue' % http_version
+				var result: Array = _client.send((head + CRLF + CRLF).to_ascii_buffer())
+				return result[0]
+			return OK
 
 		if _ended or _finished:
-			return
+			return ERR_ALREADY_IN_USE
 
 		if not headers.has('content-length'):
 			headers.set_value('Content-Length', '0')
 
-		if send_headers(code) != OK:
-			return
+		var error := send_headers(code)
+		if error != OK:
+			return error
 
-		end()
+		return end()
 
 
 	## Called by the HTTP server on every poll to drain pending bytes.
@@ -760,13 +820,9 @@ class Response extends RefCounted:
 		_flush()
 
 
-	func is_finished() -> bool:
-		return _finished
-
-
 	func _build_head(code: int) -> PackedByteArray:
 		var lines := PackedStringArray()
-		lines.append("HTTP/1.1 %d %s" % [code, STATUS.get(code, "Unknown")])
+		lines.append('HTTP/%s %d %s' % [http_version, code, STATUS.get(code, "Unknown")])
 
 		for line in headers.to_lines():
 			lines.append(line)
@@ -844,6 +900,10 @@ class SseStream extends RefCounted:
 	var _started := false
 	var _closed := false
 
+	## True while events can still be sent.
+	var is_open: bool:
+		get: return _started and not _closed and not _response.is_finished
+
 
 	func _init(response: Response) -> void:
 		_response = response
@@ -853,11 +913,16 @@ class SseStream extends RefCounted:
 		if _started:
 			return ERR_ALREADY_IN_USE
 
-		_started = true
 		_response.headers.set_value('Content-Type', 'text/event-stream')
 		_response.headers.set_value('Cache-Control', 'no-cache')
 		_response.headers.set_value('Connection', 'keep-alive')
-		return _response.send_headers(200)
+
+		var error := _response.send_headers(200)
+		if error != OK:
+			return error
+
+		_started = true
+		return OK
 
 
 	func send_event(data: String, event := '', id := '', retry := -1) -> Error:
@@ -877,32 +942,28 @@ class SseStream extends RefCounted:
 			payload += 'data: ' + line + CRLF
 
 		payload += CRLF
-		return _response.write(payload.to_utf8_buffer())
+		return _response.write_text(payload)
 
 
 	func comment(text: String) -> Error:
 		if not _started or _closed:
 			return ERR_UNCONFIGURED
-		return _response.write((': ' + text + CRLF + CRLF).to_utf8_buffer())
+		return _response.write_text(': ' + text + CRLF + CRLF)
 
 
-	func close() -> void:
+	## Ends the stream. Idempotent: closing twice returns [code]OK[/code].
+	func close() -> Error:
 		if _closed:
-			return
+			return OK
 
 		_closed = true
 
 		if not _started:
-			_started = true
-			_response.headers.set_value('Content-Type', 'text/event-stream')
-			_response.headers.set_value('Cache-Control', 'no-cache')
-			_response.send_headers(200)
+			var error := start()
+			if error != OK:
+				return error
 
-		_response.end()
-
-
-	func is_open() -> bool:
-		return _started and not _closed and not _response.is_finished()
+		return _response.end()
 
 
 
@@ -910,22 +971,41 @@ signal request_received(request: Request, response: Response)
 
 
 const MAX_BODY := 8_388_608
-const HEADER_LIMIT := 10_000
+const MAX_HEADERS := 10_000
 
 
 var _socket: AsyncSocket.TcpListener
 var _responses: Array[Response] = []
 var _request_timeout_ms: int
+var _max_body: int
+var _max_headers: int
+
+var is_listening: bool:
+	get: return _socket.is_listening
+
+var client_count: int:
+	get: return _socket.client_count
+
+var host: String:
+	get: return _socket.host
+
+var port: int:
+	get: return _socket.port
 
 
 func _init(
+	host: String,
 	port: int,
+	tls_options: TLSOptions = null,
 	request_timeout_ms := 10_000,
-	tls_options: TLSOptions = null
+	max_body := MAX_BODY,
+	max_headers := MAX_HEADERS
 ) -> void:
-	_socket = AsyncSocket.TcpListener.new('0.0.0.0', port, tls_options, request_timeout_ms)
+	_socket = AsyncSocket.TcpListener.new(host, port, tls_options, request_timeout_ms)
 	_socket.client_connected.connect(_handle_connect)
 	_request_timeout_ms = request_timeout_ms
+	_max_body = maxi(max_body, 0)
+	_max_headers = maxi(max_headers, 0)
 
 
 func start() -> Error:
@@ -940,11 +1020,11 @@ func poll(budget_ms: int = 0) -> void:
 	_socket.poll(budget_ms)
 
 	for response in _responses.duplicate():
-		if not response.is_finished():
+		if not response.is_finished:
 			response.flush()
 
 	for i in range(_responses.size() - 1, -1, -1):
-		if _responses[i].is_finished():
+		if _responses[i].is_finished:
 			_responses.remove_at(i)
 
 
@@ -1019,7 +1099,7 @@ func _handle_request(reader: Reader) -> bool:
 		request.headers.add(name, value)
 
 		count += 1
-		if count > HEADER_LIMIT:
+		if count > _max_headers:
 			response.send_status(431)
 			return false
 
@@ -1050,18 +1130,19 @@ func _handle_request(reader: Reader) -> bool:
 			return false
 
 		content_length = raw_length.to_int()
-		if content_length < 0 or content_length > MAX_BODY:
+		if content_length < 0 or content_length > _max_body:
 			response.send_status(413)
 			return false
 		framing = Body.Framing.CONTENT_LENGTH
 
-	request.body = Body.new(reader, framing, content_length, MAX_BODY, _request_timeout_ms)
+	request.body = Body.new(reader, framing, content_length, _max_body, _request_timeout_ms)
 
 	if request.headers.has('expect'):
 		if request.headers.get_value('expect').find('100-continue') == -1:
 			response.send_status(417)
 			return false
-		response.send_status(100)
+		if response.send_status(100) != OK:
+			return false
 
 	if get_signal_connection_list(&'request_received').is_empty():
 		response.send(404)
@@ -1069,10 +1150,10 @@ func _handle_request(reader: Reader) -> bool:
 
 	_responses.append(response)
 	request_received.emit(request, response)
-	if not response.is_finished():
+	if not response.is_finished:
 		await response.finished
 
-	if not request.body.is_complete():
+	if not request.body.is_complete:
 		return false
 
 	if response.close_after:

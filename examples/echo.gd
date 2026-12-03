@@ -63,7 +63,7 @@ func _on_client_disconnected(_client: AsyncSocket.TcpClient) -> void:
 func _run_client() -> void:
 	_client = AsyncSocket.TcpClient.new()
 
-	var error: int = await _client.connect_to_host(HOST, PORT, TIMEOUT_MS)
+	var error: int = await _client.connect_to_host(HOST, PORT, null, TIMEOUT_MS)
 	if error != OK:
 		_fail('client connect: %s' % error_string(error))
 		return
