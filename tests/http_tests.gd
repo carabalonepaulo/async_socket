@@ -29,6 +29,8 @@ func _run_all() -> void:
 	await _test('header validation', _test_header_validation)
 	await _test('header iteration', _test_header_iteration)
 	await _test('negative sizes', _test_negative_sizes)
+	await _test('query parameters', _test_query_params)
+	await _test('remote address', _test_remote_address)
 	await _test('HEAD/204/304', _test_no_body)
 	await _test('TLS socket', _test_tls_socket)
 	await _test('TLS HTTP', _test_tls_http)
@@ -63,6 +65,9 @@ func _on_request(req: AsyncHttpServer.Request, res: AsyncHttpServer.Response) ->
 			res.send(200)
 		'/headers':
 			res.set_body_text(str(req.headers.get_all('x-test').size()))
+			res.send(200)
+		'/remote':
+			res.set_body_text('%s:%d' % [req.remote_address, req.remote_port])
 			res.send(200)
 		'/stream':
 			res.headers.set_value('content-type', 'text/plain')
@@ -405,6 +410,9 @@ func _test_limits() -> void:
 	)
 	_check(invalid_name['status'] == 400, 'invalid header name returns 400')
 
+	var missing_host := await _raw_exchange('GET / HTTP/1.1\r\n\r\n')
+	_check(missing_host['status'] == 400, 'HTTP/1.1 without Host returns 400')
+
 
 func _test_header_validation() -> void:
 	var valid := AsyncHttpServer.Headers.new()
@@ -471,6 +479,27 @@ func _test_negative_sizes() -> void:
 	)
 	var body_some: Array = await body.read_some(-1)
 	_check(body_some[0] == ERR_INVALID_PARAMETER, 'Body.read_some rejects a negative size')
+
+
+func _test_query_params() -> void:
+	var uri := AsyncHttpServer.Uri.new('/search?q=hello%20world&page=2&q=again&flag')
+	_check(uri.query_params.get('q', '') == 'hello world', 'query values are decoded')
+	_check(uri.query_params.get('page', '') == '2', 'every parameter is parsed')
+	_check(uri.query_params.get('missing', 'none') == 'none', 'missing keys use the default')
+	_check(uri.query_params.get('flag', '') == '', 'a key without a value parses as empty')
+	_check(uri.query_params.size() == 3, 'repeated keys keep the first value')
+
+	var empty := AsyncHttpServer.Uri.new('/path')
+	_check(empty.query_params.is_empty(), 'no query yields no parameters')
+
+
+func _test_remote_address() -> void:
+	var response := await _request('/remote')
+	_check(response[0] == HTTPRequest.RESULT_SUCCESS and response[1] == 200, 'remote route responds')
+
+	var body: String = (response[3] as PackedByteArray).get_string_from_utf8()
+	_check(body.begins_with('127.0.0.1:'), 'request carries the peer address')
+	_check(body.get_slice(':', 1).to_int() > 0, 'request carries the peer port')
 
 
 func _test_no_body() -> void:

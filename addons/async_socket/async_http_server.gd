@@ -251,6 +251,10 @@ class Uri extends RefCounted:
 	var path: String
 	## Query string without the leading [code]?[/code].
 	var query: String
+	## Parsed query parameters, percent-decoded, e.g. [code]{ "page": "2" }[/code].
+	## When a key repeats, the first value is kept. Use [member query] for the
+	## raw string.
+	var query_params: Dictionary[String, String] = {}
 	## Fragment without the leading [code]#[/code].
 	var fragment: String
 
@@ -265,6 +269,24 @@ class Uri extends RefCounted:
 		path = result.strings[5]
 		query = result.strings[7]
 		fragment = result.strings[9]
+		_parse_query()
+
+
+	func _parse_query() -> void:
+		query_params.clear()
+		if query.is_empty():
+			return
+
+		for pair in query.split('&', false):
+			var separator := pair.find('=')
+			var raw_key := pair if separator == -1 else pair.substr(0, separator)
+			if raw_key.is_empty():
+				continue
+
+			var raw_value := '' if separator == -1 else pair.substr(separator + 1)
+			var key := raw_key.uri_decode()
+			if not query_params.has(key):
+				query_params[key] = raw_value.uri_decode()
 
 
 	static func _compiled_regex() -> RegEx:
@@ -614,6 +636,10 @@ class Request extends RefCounted:
 	var headers := Headers.new()
 	## Protocol version, e.g. [code]1.1[/code].
 	var protocol: String
+	## Remote address of the connection that sent this request.
+	var remote_address: String
+	## Remote port of the connection that sent this request.
+	var remote_port: int
 	## Parsed request target.
 	var uri: Uri
 	## Streaming body reader.
@@ -1129,6 +1155,9 @@ func _handle_request(reader: Reader) -> bool:
 	var request := Request.new()
 	var response := Response.new(reader.client)
 
+	request.remote_address = reader.client.peer_address
+	request.remote_port = reader.client.peer_port
+
 	var result: Array
 	var line: String
 	var parts: Array
@@ -1190,6 +1219,10 @@ func _handle_request(reader: Reader) -> bool:
 		if count > _max_headers:
 			response.send_status(431)
 			return false
+
+	if request.protocol == '1.1' and not request.headers.has('host'):
+		response.send_status(400)
+		return false
 
 	var content_lengths := request.headers.get_all('content-length')
 	if content_lengths.size() > 1:

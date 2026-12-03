@@ -80,6 +80,7 @@ TLS is a `TLSOptions` argument on the client, the listener and the HTTP server.
 | `AsyncSocket.TcpListener` | Accepts connections and polls its clients |
 | `AsyncHttpServer` | HTTP/1.1 server |
 | `AsyncHttpServer.Request` / `.Response` | Request data and response writer |
+| `AsyncHttpServer.Uri` | Request target, path and parsed query parameters |
 | `AsyncHttpServer.Headers` | Ordered, case-insensitive headers |
 | `AsyncHttpServer.Body` | Streaming request body reader |
 | `AsyncHttpServer.SseStream` | Server-Sent Events helper |

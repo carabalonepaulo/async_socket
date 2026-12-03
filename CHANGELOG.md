@@ -17,6 +17,9 @@ HTTP/1.1 server. This release is **not API compatible** with 1.x.
   - Streaming responses, `HEAD`, `204`/`304` no-body semantics and
     `Connection: close`.
   - Server-Sent Events through `AsyncHttpServer.SseStream`.
+  - Parsed, percent-decoded query parameters in `Uri.query_params`.
+  - `Request.remote_address` and `remote_port` for per-connection logging.
+  - HTTP/1.1 requests without `Host` are rejected with `400`.
   - Request limits: 8 MiB body, 10 KB header block, plus header name and value
     validation against CR/LF injection.
 - TLS for clients, listeners and the HTTP server through `TLSOptions`.
