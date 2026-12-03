@@ -97,4 +97,4 @@ Godot 4.7 or newer, GDScript. MIT licensed.
 ## Links
 
 - [Source, examples and changelog](https://github.com/carabalonepaulo/async_socket)
-- [MIT License](LICENSE)
+- [MIT License](LICENSE.md)

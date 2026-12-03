@@ -1,8 +1,10 @@
 extends Node
 ## HTTP handler examples.
 ##
-## Run:
+## In the repository, run:
 ##   godot --path . res://examples/http_server.tscn
+##
+## In the installed addon, attach this script to a Node.
 ##
 ## Then use any HTTP client against http://127.0.0.1:8080.
 ##

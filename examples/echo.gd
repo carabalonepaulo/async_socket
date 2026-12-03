@@ -1,8 +1,10 @@
 extends Node
 ## Minimal echo example. One scene runs both sides for convenience.
 ##
-## Run it normally to inspect the logs, or headless as a smoke test:
+## In the repository, run it normally to inspect the logs, or headless as a smoke test:
 ##   godot --headless --path . res://examples/echo.tscn
+##
+## In the installed addon, attach this script to a Node and run the scene.
 
 
 const HOST := '127.0.0.1'
