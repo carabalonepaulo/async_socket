@@ -27,8 +27,7 @@ func _ready() -> void:
 func _on_request(req: AsyncHttpServer.Request, res: AsyncHttpServer.Response) -> void:
 	match req.uri.path:
 		'/':
-			res.headers.set_value('content-type', 'text/plain; charset=utf-8')
-			res.set_body_text(
+			res.send_text(
 				'AsyncSocket HTTP example\n\n'
 				+ 'GET  /headers\n'
 				+ 'POST /echo\n'
@@ -38,40 +37,33 @@ func _on_request(req: AsyncHttpServer.Request, res: AsyncHttpServer.Response) ->
 				+ 'GET  /big\n'
 				+ 'GET  /close\n'
 			)
-			res.send(200)
 
 		'/headers':
-			res.headers.set_value('content-type', 'text/plain; charset=utf-8')
-			res.set_body_text(_headers_text(req))
-			res.send(200)
+			res.send_text(_headers_text(req))
 
 		'/echo':
 			var body: Array = await req.body.get_text(5000)
 			if body[0] != OK:
-				res.send(400)
+				res.send_status(400)
 				return
-			res.headers.set_value('content-type', 'text/plain; charset=utf-8')
-			res.set_body_text(body[1])
-			res.send(200)
+			res.send_text(body[1])
 
 		'/json':
 			var body: Array = await req.body.get_json(5000)
 			if body[0] != OK:
-				res.send(400)
+				res.send_status(400)
 				return
-			res.headers.set_value('content-type', 'application/json')
-			res.set_body_text(JSON.stringify(body[1]))
-			res.send(200)
+			res.send_json(body[1])
 
 		'/stream':
-			res.headers.set_value('content-type', 'text/plain; charset=utf-8')
-			if res.send_headers(200) != OK:
+			var writer := AsyncHttpServer.Writer.new(res)
+			if writer.start(200, 'text/plain; charset=utf-8') != OK:
 				return
 			for i in 5:
-				if res.write_text('line %d\n' % i) != OK:
+				if writer.write_text('line %d\n' % i) != OK:
 					return
 				await get_tree().create_timer(0.25).timeout
-			res.end()
+			writer.end()
 
 		'/sse':
 			var sse := AsyncHttpServer.SseStream.new(res)
@@ -88,18 +80,14 @@ func _on_request(req: AsyncHttpServer.Request, res: AsyncHttpServer.Response) ->
 			data.resize(1024 * 1024)
 			data.fill(65)
 			res.headers.set_value('content-type', 'application/octet-stream')
-			res.body = data
-			res.send(200)
+			res.send(data)
 
 		'/close':
 			res.headers.set_value('connection', 'close')
-			res.set_body_text('connection closed by response')
-			res.send(200)
+			res.send_text('connection closed by response')
 
 		_:
-			res.headers.set_value('content-type', 'text/plain; charset=utf-8')
-			res.set_body_text('not found')
-			res.send(404)
+			res.send_text('not found', 404)
 
 
 func _headers_text(req: AsyncHttpServer.Request) -> String:

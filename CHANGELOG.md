@@ -11,8 +11,8 @@ HTTP/1.1 server. This release is **not API compatible** with 1.x.
 ### Added
 
 - `AsyncHttpServer`, a poll-driven HTTP/1.1 server built on the same core:
-  - `Request`, `Response`, `Headers`, `Uri`, `Body`, `Reader` and `SseStream`
-    types, all nested under `AsyncHttpServer`.
+  - `Request`, `Response`, `Headers`, `Uri`, `Body`, `Reader`, `Writer` and
+    `SseStream` types, all nested under `AsyncHttpServer`.
   - `Content-Length` and `chunked` request bodies, read on demand.
   - Streaming responses, `HEAD`, `204`/`304` no-body semantics and
     `Connection: close`.

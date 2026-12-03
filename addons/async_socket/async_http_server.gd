@@ -647,9 +647,9 @@ class Request extends RefCounted:
 
 ## Writes the response for one request.
 ##
-## One-shot: [method set_body_text], then [method send]. Streaming:
-## [method send_headers], then [method write] or [method write_text], then
-## [method end]. They all return [enum Error].
+## One-shot: [method send], [method send_text], [method send_json] or
+## [method send_status]. Streaming: [code]AsyncHttpServer.Writer[/code].
+## All of them return [enum Error].
 class Response extends RefCounted:
 
 	## Emitted right before the headers are queued.
@@ -732,10 +732,8 @@ class Response extends RefCounted:
 		511: "Network Authentication Required"
 	}
 
-	## Response headers. Set [code]Content-Type[/code] or [code]Content-Length[/code] here.
+	## Response headers. Set [code]Content-Type[/code] here.
 	var headers := Headers.new()
-	## Payload used by [method send].
-	var body := PackedByteArray()
 	## Protocol version taken from the request.
 	var http_version := '1.1'
 	## When true, the server closes the connection after this response.
@@ -743,7 +741,7 @@ class Response extends RefCounted:
 	## When true, no body is written. The server sets this for HEAD requests.
 	var suppress_body := false
 
-	## True once [method send_headers] has queued the status line and headers.
+	## True once the status line and headers have been queued.
 	var headers_sent: bool:
 		get: return _headers_sent
 
@@ -765,38 +763,60 @@ class Response extends RefCounted:
 		_client = client
 
 
-	## Sets [member body] to [param text] encoded as UTF-8.
-	func set_body_text(text: String) -> void:
-		body = text.to_utf8_buffer()
+	## Sends [param data] with an exact [code]Content-Length[/code].
+	func send(data: PackedByteArray, code := 200) -> Error:
+		return _send_data(data, code)
 
 
-	## One-shot response: sends headers with Content-Length and [member body].
-	## Returns [code]ERR_ALREADY_IN_USE[/code] if the response already finished.
-	func send(code := 200) -> Error:
+	## Sends [param text] encoded as UTF-8. Sets a text content type when absent.
+	func send_text(text: String, code := 200) -> Error:
+		if not headers.has('content-type'):
+			headers.set_value('Content-Type', 'text/plain; charset=utf-8')
+		return _send_data(text.to_utf8_buffer(), code)
+
+
+	## Sends [param value] serialized as JSON. Sets [code]application/json[/code]
+	## when absent.
+	func send_json(value: Variant, code := 200) -> Error:
+		if not headers.has('content-type'):
+			headers.set_value('Content-Type', 'application/json')
+		return _send_data(JSON.stringify(value).to_utf8_buffer(), code)
+
+
+	## Sends a status-only response with an empty body.
+	func send_status(code: int) -> Error:
+		if code == 100:
+			return ERR_INVALID_PARAMETER
+		headers.set_value('Content-Length', '0')
+		return _send_data(PackedByteArray(), code)
+
+
+	func _send_data(data: PackedByteArray, code: int) -> Error:
 		if _ended or _finished:
 			return ERR_ALREADY_IN_USE
-
-		_no_body = suppress_body or code == 204 or code == 304
 
 		if code == 204 or code == 304:
 			headers.remove('content-length')
 			headers.remove('transfer-encoding')
-		elif not headers.has('content-length'):
-			headers.set_value('Content-Length', str(body.size()))
+		else:
+			headers.set_value('Content-Length', str(data.size()))
 
-		var error := send_headers(code)
+		var error := _send_headers(code)
 		if error != OK:
 			return error
 
-		if not _no_body and not body.is_empty():
-			_queue(body)
+		if not _no_body and not data.is_empty():
+			var write_error := _write(data)
+			if write_error != OK:
+				return write_error
 
-		return end()
+		return _end()
 
 
-	## Streaming headers. If neither Content-Length nor Transfer-Encoding is set,
-	## HTTP/1.1 switches to chunked and HTTP/1.0 closes the connection after end().
-	func send_headers(code := 200) -> Error:
+	# Sends the status line and headers. Called by Writer.
+	# If neither Content-Length nor Transfer-Encoding is set, HTTP/1.1 switches
+	# to chunked and HTTP/1.0 closes the connection after the end.
+	func _send_headers(code := 200) -> Error:
 		if _ended or _headers_sent:
 			return ERR_ALREADY_IN_USE
 
@@ -840,8 +860,8 @@ class Response extends RefCounted:
 		return OK
 
 
-	## Writes a piece of a streaming response. Requires [method send_headers].
-	func write(data: PackedByteArray) -> Error:
+	# Queues a piece of the body. Called by Writer.
+	func _write(data: PackedByteArray) -> Error:
 		if _ended or _finished:
 			return ERR_UNAVAILABLE
 		if not _headers_sent:
@@ -862,17 +882,15 @@ class Response extends RefCounted:
 		return OK
 
 
-	## Writes a UTF-8 string to a streaming response.
-	## Requires [method send_headers].
-	func write_text(text: String) -> Error:
-		return write(text.to_utf8_buffer())
+	# Queues a UTF-8 string. Called by Writer and the SSE helper.
+	func _write_text(text: String) -> Error:
+		return _write(text.to_utf8_buffer())
 
 
-	## Ends a streaming response and flushes the final bytes.
-	## Requires [method send_headers]; returns [code]ERR_UNCONFIGURED[/code]
-	## when headers were not sent, and [code]ERR_ALREADY_IN_USE[/code] when the
-	## response already ended.
-	func end() -> Error:
+	# Ends the response and flushes the final bytes. Called by Writer.
+	# Returns ERR_UNCONFIGURED when headers were not sent, and ERR_ALREADY_IN_USE
+	# when the response already ended.
+	func _end() -> Error:
 		if _ended:
 			return ERR_ALREADY_IN_USE
 		if not _headers_sent:
@@ -889,26 +907,13 @@ class Response extends RefCounted:
 		return OK
 
 
-	## Sends a final status-only response (used for parser errors).
-	func send_status(code: int) -> Error:
-		if code == 100:
-			if not _headers_sent:
-				var head := 'HTTP/%s 100 Continue' % http_version
-				var result: Array = _client.send((head + CRLF + CRLF).to_ascii_buffer())
-				return result[0]
+	# Sends an interim 100 Continue. Used by the parser.
+	func _send_continue() -> Error:
+		if _headers_sent:
 			return OK
-
-		if _ended or _finished:
-			return ERR_ALREADY_IN_USE
-
-		if not headers.has('content-length'):
-			headers.set_value('Content-Length', '0')
-
-		var error := send_headers(code)
-		if error != OK:
-			return error
-
-		return end()
+		var head := 'HTTP/%s 100 Continue' % http_version
+		var result: Array = _client.send((head + CRLF + CRLF).to_ascii_buffer())
+		return result[0]
 
 
 	## Called by the HTTP server on every poll to drain pending bytes.
@@ -986,13 +991,115 @@ class Response extends RefCounted:
 			_finished = true
 			finished.emit()
 
-## Server-Sent Events helper composed on top of [code]Response[/code] streaming.
+
+## Streams a response body. Create it with [code]Writer.new(response)[/code].
+##
+## Call [method start] to send the status line and headers, then [method write],
+## [method write_text] or [method write_json], and [method end] to finish.
+## Without a [code]Content-Length[/code] header, HTTP/1.1 uses chunked encoding
+## and HTTP/1.0 closes the connection after the end.
+class Writer extends RefCounted:
+
+	## True between [method start] and [method end].
+	var is_open: bool:
+		get: return _started and not _ended and not _response.is_finished
+
+	## Payload bytes queued so far, excluding chunk framing.
+	var bytes_written: int:
+		get: return _written
+
+	var _response: Response
+	var _started := false
+	var _ended := false
+	var _declared_length := -1
+	var _written := 0
+
+
+	func _init(response: Response) -> void:
+		_response = response
+
+
+	## Sends the status line and headers and starts the stream.
+	##
+	## [param content_type] fills [code]Content-Type[/code] when the header is
+	## absent. If [code]Content-Length[/code] is set, writes are validated
+	## against it; otherwise HTTP/1.1 switches to chunked.
+	func start(code := 200, content_type := '') -> Error:
+		if _started:
+			return ERR_ALREADY_IN_USE
+
+		if content_type != '' and not _response.headers.has('content-type'):
+			_response.headers.set_value('Content-Type', content_type)
+
+		var declared := -1
+		if _response.headers.has('content-length'):
+			var raw := _response.headers.get_value('content-length')
+			if not raw.is_valid_int() or raw.to_int() < 0:
+				return ERR_INVALID_PARAMETER
+			declared = raw.to_int()
+
+		var error := _response._send_headers(code)
+		if error != OK:
+			return error
+
+		_started = true
+		_declared_length = -1 if _response._no_body else declared
+		return OK
+
+
+	## Queues raw bytes.
+	func write(data: PackedByteArray) -> Error:
+		if _ended:
+			return ERR_UNAVAILABLE
+		if not _started:
+			return ERR_UNCONFIGURED
+		if _response._no_body or data.is_empty():
+			return OK
+		if _declared_length >= 0 and _written + data.size() > _declared_length:
+			return ERR_INVALID_PARAMETER
+
+		var error := _response._write(data)
+		if error == OK:
+			_written += data.size()
+		return error
+
+
+	## Queues a UTF-8 string.
+	func write_text(text: String) -> Error:
+		return write(text.to_utf8_buffer())
+
+
+	## Queues [param value] serialized as JSON.
+	func write_json(value: Variant) -> Error:
+		return write(JSON.stringify(value).to_utf8_buffer())
+
+
+	## Ends the stream and flushes the final bytes.
+	func end() -> Error:
+		if _ended:
+			return ERR_ALREADY_IN_USE
+		if not _started:
+			return ERR_UNCONFIGURED
+
+		_ended = true
+		var mismatch := _declared_length >= 0 and _written != _declared_length
+		if mismatch:
+			_response.close_after = true
+
+		var error := _response._end()
+		if error != OK:
+			return error
+		return ERR_INVALID_DATA if mismatch else OK
+
+
+## Server-Sent Events helper composed on top of [code]Writer[/code].
 class SseStream extends RefCounted:
 
 	## Line terminator used by the event format.
 	const CRLF := '\r\n'
 
 	var _response: Response
+	var _writer: Writer
 	var _started := false
 	var _closed := false
 
@@ -1010,11 +1117,11 @@ class SseStream extends RefCounted:
 		if _started:
 			return ERR_ALREADY_IN_USE
 
-		_response.headers.set_value('Content-Type', 'text/event-stream')
 		_response.headers.set_value('Cache-Control', 'no-cache')
 		_response.headers.set_value('Connection', 'keep-alive')
+		_writer = Writer.new(_response)
 
-		var error := _response.send_headers(200)
+		var error := _writer.start(200, 'text/event-stream')
 		if error != OK:
 			return error
 
@@ -1040,14 +1147,14 @@ class SseStream extends RefCounted:
 			payload += 'data: ' + line + CRLF
 
 		payload += CRLF
-		return _response.write_text(payload)
+		return _writer.write_text(payload)
 
 
 	## Writes a comment line, useful as a keep-alive.
 	func comment(text: String) -> Error:
 		if not _started or _closed:
 			return ERR_UNCONFIGURED
-		return _response.write_text(': ' + text + CRLF + CRLF)
+		return _writer.write_text(': ' + text + CRLF + CRLF)
 
 
 	## Ends the stream. Idempotent: closing twice returns [code]OK[/code].
@@ -1062,7 +1169,7 @@ class SseStream extends RefCounted:
 			if error != OK:
 				return error
 
-		return _response.end()
+		return _writer.end()
 
 
 
@@ -1262,11 +1369,11 @@ func _handle_request(reader: Reader) -> bool:
 		if request.headers.get_value('expect').find('100-continue') == -1:
 			response.send_status(417)
 			return false
-		if response.send_status(100) != OK:
+		if response._send_continue() != OK:
 			return false
 
 	if get_signal_connection_list(&'request_received').is_empty():
-		response.send(404)
+		response.send_status(404)
 		return false
 
 	_responses.append(response)

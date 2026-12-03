@@ -53,8 +53,7 @@ func _ready() -> void:
     server = AsyncHttpServer.new('0.0.0.0', 8080)
     server.request_received.connect(
         func(request: AsyncHttpServer.Request, response: AsyncHttpServer.Response) -> void:
-            response.set_body_text('hello')
-            response.send(200)
+            response.send_text('hello')
     )
     server.start()
 
@@ -79,7 +78,8 @@ TLS is a `TLSOptions` argument on the client, the listener and the HTTP server.
 | `AsyncSocket.TcpClient` | TCP/TLS client |
 | `AsyncSocket.TcpListener` | Accepts connections and polls its clients |
 | `AsyncHttpServer` | HTTP/1.1 server |
-| `AsyncHttpServer.Request` / `.Response` | Request data and response writer |
+| `AsyncHttpServer.Request` / `.Response` | Request data and one-shot response |
+| `AsyncHttpServer.Writer` | Streaming response writer |
 | `AsyncHttpServer.Uri` | Request target, path and parsed query parameters |
 | `AsyncHttpServer.Headers` | Ordered, case-insensitive headers |
 | `AsyncHttpServer.Body` | Streaming request body reader |

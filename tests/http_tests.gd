@@ -22,6 +22,7 @@ func _run_all() -> void:
 	await _test('pipelined requests', _test_pipelined)
 	await _test('SSE incremental', _test_sse_incremental)
 	await _test('headers before body', _test_headers_before_body)
+	await _test('Expect 100-continue', _test_expect_continue)
 	await _test('connection close', _test_connection_close)
 	await _test('HTTP version', _test_http_version)
 	await _test('header timeout', _test_header_timeout)
@@ -31,6 +32,8 @@ func _run_all() -> void:
 	await _test('negative sizes', _test_negative_sizes)
 	await _test('query parameters', _test_query_params)
 	await _test('remote address', _test_remote_address)
+	await _test('send helpers', _test_send_helpers)
+	await _test('writer', _test_writer)
 	await _test('HEAD/204/304', _test_no_body)
 	await _test('TLS socket', _test_tls_socket)
 	await _test('TLS HTTP', _test_tls_http)
@@ -52,30 +55,30 @@ func _on_request(req: AsyncHttpServer.Request, res: AsyncHttpServer.Response) ->
 		'/echo':
 			var body: Array = await req.body.get_text(5000)
 			if body[0] != OK:
-				res.send(400)
+				res.send_status(400)
 				return
-			res.set_body_text(body[1])
-			res.send(200)
+			res.send_text(body[1])
 		'/json':
 			var body: Array = await req.body.get_json(5000)
 			if body[0] != OK:
-				res.send(400)
+				res.send_status(400)
 				return
-			res.set_body_text(str(body[1]))
-			res.send(200)
+			res.send_text(str(body[1]))
 		'/headers':
-			res.set_body_text(str(req.headers.get_all('x-test').size()))
-			res.send(200)
+			res.send_text(str(req.headers.get_all('x-test').size()))
 		'/remote':
-			res.set_body_text('%s:%d' % [req.remote_address, req.remote_port])
-			res.send(200)
+			res.send_text('%s:%d' % [req.remote_address, req.remote_port])
+		'/text':
+			res.send_text('hello')
+		'/json_out':
+			res.send_json({'ok': true})
 		'/stream':
-			res.headers.set_value('content-type', 'text/plain')
-			if res.send_headers(200) != OK:
+			var writer := AsyncHttpServer.Writer.new(res)
+			if writer.start(200, 'text/plain') != OK:
 				return
-			res.write_text('a')
-			res.write_text('b')
-			res.end()
+			writer.write_text('a')
+			writer.write_text('b')
+			writer.end()
 		'/sse':
 			var sse := AsyncHttpServer.SseStream.new(res)
 			if sse.start() != OK:
@@ -88,11 +91,9 @@ func _on_request(req: AsyncHttpServer.Request, res: AsyncHttpServer.Response) ->
 			data.resize(256 * 1024)
 			data.fill(65)
 			res.headers.set_value('content-type', 'application/octet-stream')
-			res.body = data
-			res.send(200)
+			res.send(data)
 		'/headers_only':
-			res.set_body_text('headers only')
-			res.send(200)
+			res.send_text('headers only')
 		'/sse_delayed':
 			var sse := AsyncHttpServer.SseStream.new(res)
 			if sse.start() != OK:
@@ -103,19 +104,15 @@ func _on_request(req: AsyncHttpServer.Request, res: AsyncHttpServer.Response) ->
 			sse.close()
 		'/close':
 			res.headers.set_value('connection', 'close')
-			res.set_body_text('bye')
-			res.send(200)
+			res.send_text('bye')
 		'/no-content':
-			res.set_body_text('ignored')
-			res.send(204)
+			res.send_status(204)
 		'/not-modified':
-			res.send(304)
+			res.send_status(304)
 		'/':
-			res.headers.set_value('content-type', 'text/plain')
-			res.set_body_text('hello')
-			res.send(200)
+			res.send_text('hello')
 		_:
-			res.send(404)
+			res.send_status(404)
 
 
 func _request(
@@ -331,6 +328,32 @@ func _test_headers_before_body() -> void:
 	_check(closed, 'connection closes when the request body is not consumed')
 
 
+func _test_expect_continue() -> void:
+	var raw := await _raw_connect()
+	var client: AsyncSocket.TcpClient = raw['client']
+	var reader: AsyncHttpServer.Reader = raw['reader']
+
+	_check(await _raw_send(client, (
+		'POST /echo HTTP/1.1\r\n'
+		+ 'Host: 127.0.0.1\r\n'
+		+ 'Content-Length: 5\r\n'
+		+ 'Expect: 100-continue\r\n'
+		+ '\r\n'
+	).to_ascii_buffer()), 'expect request sent')
+
+	var status := await reader.read_line(5000)
+	_check(status[0] == OK and (status[1] as String).contains('100 Continue'), 'server sends 100 Continue')
+
+	var blank := await reader.read_line(5000)
+	_check(blank[0] == OK and (blank[1] as String).is_empty(), '100 Continue has no headers')
+
+	_check(await _raw_send(client, 'hello'.to_ascii_buffer()), 'body sent after 100 Continue')
+
+	var response := await _read_raw_response(reader)
+	_check(response['status'] == 200, 'request completes after 100 Continue')
+	_check((response['body'] as PackedByteArray).get_string_from_utf8() == 'hello', 'echo body after 100 Continue')
+
+
 func _test_connection_close() -> void:
 	var raw := await _raw_connect()
 	var client: AsyncSocket.TcpClient = raw['client']
@@ -500,6 +523,45 @@ func _test_remote_address() -> void:
 	var body: String = (response[3] as PackedByteArray).get_string_from_utf8()
 	_check(body.begins_with('127.0.0.1:'), 'request carries the peer address')
 	_check(body.get_slice(':', 1).to_int() > 0, 'request carries the peer port')
+
+
+func _test_send_helpers() -> void:
+	var text := await _request('/text')
+	_check(text[0] == HTTPRequest.RESULT_SUCCESS and text[1] == 200, 'send_text responds')
+	_check((text[3] as PackedByteArray).get_string_from_utf8() == 'hello', 'send_text sends the body')
+	_check(_response_has_header(text[2], 'content-type', 'text/plain'), 'send_text sets a text content type')
+	_check(_response_has_header(text[2], 'content-length', '5'), 'send_text sets Content-Length')
+
+	var json := await _request('/json_out')
+	_check(json[0] == HTTPRequest.RESULT_SUCCESS and json[1] == 200, 'send_json responds')
+	_check((json[3] as PackedByteArray).get_string_from_utf8() == '{"ok":true}', 'send_json serializes the value')
+	_check(_response_has_header(json[2], 'content-type', 'application/json'), 'send_json sets a JSON content type')
+
+
+func _test_writer() -> void:
+	var raw := await _raw_connect()
+	var client: AsyncSocket.TcpClient = raw['client']
+
+	var response := AsyncHttpServer.Response.new(client)
+	response.headers.set_value('Content-Length', '4')
+	var writer := AsyncHttpServer.Writer.new(response)
+	_check(writer.write_text('x') == ERR_UNCONFIGURED, 'write before start fails')
+	_check(writer.start(200) == OK, 'writer starts')
+	_check(writer.start(200) == ERR_ALREADY_IN_USE, 'second start fails')
+	_check(writer.write_text('abcd') == OK, 'exact length is accepted')
+	_check(writer.write_text('e') == ERR_INVALID_PARAMETER, 'overflow is rejected')
+	_check(writer.end() == OK, 'writer ends')
+	_check(writer.write_text('x') == ERR_UNAVAILABLE, 'write after end fails')
+
+	var raw2 := await _raw_connect()
+	var client2: AsyncSocket.TcpClient = raw2['client']
+	var response2 := AsyncHttpServer.Response.new(client2)
+	response2.headers.set_value('Content-Length', '4')
+	var writer2 := AsyncHttpServer.Writer.new(response2)
+	_check(writer2.start(200) == OK, 'second writer starts')
+	_check(writer2.write_text('ab') == OK, 'partial write is accepted')
+	_check(writer2.end() == ERR_INVALID_DATA, 'short write is reported')
+	_check(response2.close_after, 'short write closes the connection')
 
 
 func _test_no_body() -> void:
