@@ -233,20 +233,20 @@ class TcpClient extends RefCounted:
     ## Advances this client by at most [param budget_ms] milliseconds.
     ## A budget of 0 performs a single non-blocking pass.
     func poll(budget_ms: int = 0) -> void:
+        if budget_ms <= 0:
+            _poll(Time.get_ticks_msec(), 0)
+            return
+
         var start := Time.get_ticks_msec()
 
         while true:
             var now := Time.get_ticks_msec()
             var elapsed := now - start
 
-            if budget_ms > 0 and elapsed >= budget_ms:
+            if elapsed >= budget_ms:
                 return
 
-            var remaining := 0 if budget_ms <= 0 else budget_ms - elapsed
-            if not _poll(now, remaining):
-                return
-
-            if budget_ms <= 0:
+            if not _poll(now, budget_ms - elapsed):
                 return
 
 
@@ -355,13 +355,12 @@ class TcpClient extends RefCounted:
 
 
     func _poll_connected(now_ms: int) -> bool:
-        _stream.poll()
-
         var connected := false
         var closed := false
         var close_state := State.ERROR
 
         if _tls != null:
+            _tls.poll()
             var status := _tls.get_status()
             connected = status == StreamPeerTLS.STATUS_CONNECTED
             closed = (
@@ -372,17 +371,18 @@ class TcpClient extends RefCounted:
             if status == StreamPeerTLS.STATUS_DISCONNECTED:
                 close_state = State.CLOSED
         else:
+            _tcp.poll()
             var status := _tcp.get_status()
             connected = status == StreamPeerTCP.Status.STATUS_CONNECTED
             closed = status == StreamPeerTCP.Status.STATUS_NONE or status == StreamPeerTCP.Status.STATUS_ERROR
             if status == StreamPeerTCP.Status.STATUS_NONE:
                 close_state = State.CLOSED
 
-        var available := 0
-        if connected:
-            available = _stream.get_available_bytes()
-
         if _recv_pending:
+            var available := 0
+            if connected:
+                available = _stream.get_available_bytes()
+
             if _recv_started_ms < 0:
                 _recv_started_ms = now_ms
 
@@ -593,20 +593,20 @@ class TcpListener extends RefCounted:
     ## Advances the listener and all of its clients by at most [param budget_ms]
     ## milliseconds. A budget of 0 performs a single non-blocking pass.
     func poll(budget_ms: int = 0) -> void:
+        if budget_ms <= 0:
+            _poll(Time.get_ticks_msec(), 0)
+            return
+
         var start := Time.get_ticks_msec()
 
         while true:
             var now := Time.get_ticks_msec()
             var elapsed := now - start
 
-            if budget_ms > 0 and elapsed >= budget_ms:
+            if elapsed >= budget_ms:
                 return
 
-            var remaining := 0 if budget_ms <= 0 else budget_ms - elapsed
-            if not _poll(now, remaining):
-                return
-
-            if budget_ms <= 0:
+            if not _poll(now, budget_ms - elapsed):
                 return
 
 
