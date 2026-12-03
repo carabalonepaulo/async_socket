@@ -5,6 +5,7 @@
 ## 10,000 headers and can be changed through [code]Options[/code]. Handlers
 ## must send their headers within [code]handler_timeout_ms[/code]; after that
 ## the timeout no longer applies, so long streams are unaffected.
+## [code]-1[/code] disables it.
 class_name AsyncHttpServer
 extends RefCounted
 
@@ -1231,7 +1232,7 @@ class Options extends RefCounted:
 	var io_timeout_ms := DEFAULT_IO_TIMEOUT_MS
 	## TLS handshake timeout. [code]-1[/code] disables it.
 	var handshake_timeout_ms := DEFAULT_HANDSHAKE_TIMEOUT_MS
-	## Time a handler has to send its response headers. [code]0[/code] disables it.
+	## Time a handler has to send its response headers. [code]-1[/code] disables it.
 	var handler_timeout_ms := DEFAULT_HANDLER_TIMEOUT_MS
 	## Maximum request body size, in bytes.
 	var max_body := DEFAULT_MAX_BODY
@@ -1278,7 +1279,7 @@ func _init(
 	_socket = AsyncSocket.TcpListener.new(host, port, options.tls_options, options.handshake_timeout_ms)
 	_socket.client_connected.connect(_handle_connect)
 	_io_timeout_ms = options.io_timeout_ms
-	_handler_timeout_ms = maxi(options.handler_timeout_ms, 0)
+	_handler_timeout_ms = options.handler_timeout_ms
 	_max_body = maxi(options.max_body, 0)
 	_max_headers = maxi(options.max_headers, 0)
 
@@ -1307,7 +1308,7 @@ func poll(budget_ms: int = 0) -> void:
 			continue
 
 		if (
-			_handler_timeout_ms > 0
+			_handler_timeout_ms >= 0
 			and not response.headers_sent
 			and response._started_ms >= 0
 			and now - response._started_ms >= _handler_timeout_ms

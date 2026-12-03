@@ -1,6 +1,0 @@
-[gd_scene load_steps=2 format=3]
-
-[ext_resource type="Script" path="res://examples/http_routes.gd" id="1"]
-
-[node name="HttpRoutes" type="Node"]
-script = ExtResource("1")

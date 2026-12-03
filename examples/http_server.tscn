@@ -2,5 +2,5 @@
 
 [ext_resource type="Script" path="res://examples/http_server.gd" id="1"]
 
-[node name="HttpExample" type="Node"]
+[node name="HttpServer" type="Node"]
 script = ExtResource("1")
