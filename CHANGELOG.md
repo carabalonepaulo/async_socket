@@ -20,8 +20,8 @@ HTTP/1.1 server. This release is **not API compatible** with 1.x.
   - Parsed, percent-decoded query parameters in `Uri.query_params`.
   - `Request.remote_address` and `remote_port` for per-connection logging.
   - HTTP/1.1 requests without `Host` are rejected with `400`.
-  - Request limits: 8 MiB body, 10 KB header block, plus header name and value
-    validation against CR/LF injection.
+  - Request limits: 8 MiB body, 10,000 headers, 8 KB per line, plus header name
+    and value validation against CR/LF injection.
 - TLS for clients, listeners and the HTTP server through `TLSOptions`.
 - `TcpClient.recv_some(max_size, timeout_ms)`, which returns as soon as at
   least one byte is available.
@@ -37,7 +37,7 @@ HTTP/1.1 server. This release is **not API compatible** with 1.x.
   through a free list.
 - `TcpListener.capacity` (allocated slots) and `client_count`.
 - `TcpListener.handshake_timeout_ms` for TLS handshakes.
-- Headless test suites (69 core checks, 112 HTTP checks) and runnable examples.
+- Headless test suites (72 core checks, 178 HTTP checks) and runnable examples.
 - Addon packaging: the library now lives in `addons/async_socket/`.
 
 ### Changed

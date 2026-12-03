@@ -1,5 +1,5 @@
-## Asynchronous, single-threaded TCP sockets driven by [method TcpListener.poll]
-## and [method TcpClient.poll].
+## Asynchronous, single-threaded TCP sockets driven by [code]TcpListener.poll()[/code]
+## and [code]TcpClient.poll()[/code].
 ##
 ## Nothing here uses threads or blocking calls. Async functions only advance
 ## while [code]poll()[/code] is running, so call it from your main loop.
@@ -189,7 +189,8 @@ class TcpClient extends RefCounted:
 
     ## Waits for exactly [param size] bytes.
     ## Returns [code][OK, PackedByteArray][/code] or [code][error, null][/code].
-    ## A timeout of -1 disables the timeout.
+    ## Bytes are only consumed when the full size is available, so a timeout
+    ## leaves the buffer intact. A timeout of -1 disables the timeout.
     func recv(size: int, timeout_ms: int = -1) -> Array:
         if size < 0:
             return [ERR_INVALID_PARAMETER, null]
@@ -486,7 +487,7 @@ class TcpClient extends RefCounted:
 
 ## Accepts incoming connections and polls every client it owns.
 ##
-## Do not call [method TcpClient.poll] on a client that came from
+## Do not call [code]TcpClient.poll()[/code] on a client that came from
 ## [signal client_connected]: the listener polls it.
 class TcpListener extends RefCounted:
     ## Emitted when a connection is ready. With TLS, only after the handshake.
@@ -502,11 +503,11 @@ class TcpListener extends RefCounted:
     var client_count: int:
         get: return _clients.size() - _free_indices.size()
 
-    ## Bound host, as passed to the constructor.
+    ## Host passed to the constructor.
     var host: String:
         get: return _host
 
-    ## Bound port, as passed to the constructor.
+    ## Port passed to the constructor.
     var port: int:
         get: return _port
 

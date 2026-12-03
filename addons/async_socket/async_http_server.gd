@@ -23,7 +23,7 @@ class Headers extends RefCounted:
 	}
 
 
-	## One header entry, as yielded by iteration and returned by [method find].
+	## One header entry, as yielded by iteration and returned by [code]Headers.find()[/code].
 	class Header extends RefCounted:
 		## Header name, with its original casing.
 		var key: String
@@ -326,8 +326,9 @@ class Reader extends RefCounted:
 		_max_line = maxi(max_line, 1)
 
 
-	## Returns [Error, String?] with the line terminator stripped.
-	## A timeout leaves the buffer intact so the caller can retry.
+	## Returns [Error, String?] with the line terminator and surrounding
+	## whitespace stripped. A timeout leaves the buffer intact so the caller can
+	## retry.
 	func read_line(timeout_ms: int = -1) -> Array:
 		while true:
 			var newline := _find_newline()
@@ -403,7 +404,7 @@ class Reader extends RefCounted:
 
 ## Streaming request body reader.
 ##
-## The server emits [signal request_received] after the headers and never
+## The server emits [code]request_received[/code] after the headers and never
 ## pre-reads the body. Use [method read_some] to stream it, or [method read_all],
 ## [method get_text] and [method get_json] to consume it whole.
 class Body extends RefCounted:
@@ -627,7 +628,7 @@ class Body extends RefCounted:
 	func _timeout(timeout_ms: int) -> int:
 		return _default_timeout_ms if timeout_ms < 0 else timeout_ms
 
-## A parsed request, emitted by [signal request_received].
+## A parsed request, emitted by [code]request_received[/code].
 class Request extends RefCounted:
 
 	## HTTP method, e.g. [code]GET[/code] or [code]POST[/code].
@@ -660,8 +661,11 @@ class Response extends RefCounted:
 	signal finished
 
 
+	## Line terminator used by the response format.
 	const CRLF := "\r\n"
+	## Maximum bytes handed to the socket per flush.
 	const SEND_CHUNK := 65536
+	## Reason phrases by HTTP status code.
 	const STATUS := {
 		100: "Continue",
 		101: "Switching protocols",
@@ -732,7 +736,8 @@ class Response extends RefCounted:
 		511: "Network Authentication Required"
 	}
 
-	## Response headers. Set [code]Content-Type[/code] here.
+	## Response headers. Set [code]Content-Type[/code], [code]Content-Length[/code]
+	## or any custom header here.
 	var headers := Headers.new()
 	## Protocol version taken from the request.
 	var http_version := '1.1'
@@ -784,6 +789,8 @@ class Response extends RefCounted:
 
 
 	## Sends a status-only response with an empty body.
+	## [code]100[/code] is reserved for [code]Expect: 100-continue[/code] and is
+	## rejected.
 	func send_status(code: int) -> Error:
 		if code == 100:
 			return ERR_INVALID_PARAMETER
@@ -1000,7 +1007,7 @@ class Response extends RefCounted:
 ## and HTTP/1.0 closes the connection after the end.
 class Writer extends RefCounted:
 
-	## True between [method start] and [method end].
+	## True while the writer can still accept data.
 	var is_open: bool:
 		get: return _started and not _ended and not _response.is_finished
 
@@ -1075,6 +1082,8 @@ class Writer extends RefCounted:
 
 
 	## Ends the stream and flushes the final bytes.
+	## Returns [code]ERR_INVALID_DATA[/code] when fewer bytes than
+	## [code]Content-Length[/code] were written.
 	func end() -> Error:
 		if _ended:
 			return ERR_ALREADY_IN_USE
@@ -1197,19 +1206,20 @@ var is_listening: bool:
 var client_count: int:
 	get: return _socket.client_count
 
-## Bound host.
+## Host passed to the constructor.
 var host: String:
 	get: return _socket.host
 
-## Bound port.
+## Port passed to the constructor.
 var port: int:
 	get: return _socket.port
 
 
 ## Creates the server. Call [method start] to bind and listen.
 ##
-## [param request_timeout_ms] is used for parsing and body reads.
-## [param max_body] and [param max_headers] override the request limits.
+## [param request_timeout_ms] is used for parsing, body reads and the TLS
+## handshake. [param max_body] and [param max_headers] override the request
+## limits.
 func _init(
 	host: String,
 	port: int,
@@ -1225,7 +1235,8 @@ func _init(
 	_max_headers = maxi(max_headers, 0)
 
 
-## Starts listening. Returns [constant OK] or an [enum Error] code.
+## Starts listening. Returns [constant OK], or [constant ERR_ALREADY_IN_USE] if
+## it is already listening, or another [enum Error] code.
 func start() -> Error:
 	return _socket.start()
 
