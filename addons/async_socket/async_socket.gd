@@ -1,24 +1,36 @@
+## Asynchronous, single-threaded TCP sockets driven by [method TcpListener.poll]
+## and [method TcpClient.poll].
+##
+## Nothing here uses threads or blocking calls. Async functions only advance
+## while [code]poll()[/code] is running, so call it from your main loop.
 class_name AsyncSocket
 extends Object
-## Asynchronous, single-threaded TCP sockets driven by poll().
+
+
+## A TCP or TLS client driven by [method poll].
 ##
-## Nothing here uses threads or blocking calls. Call [method TcpListener.poll]
-## or [method TcpClient.poll] from your main loop. Async functions only advance
-## while poll() is running.
-
-
+## Await [method connect_to_host], then call [method poll] every frame. The
+## connection only advances while [code]poll()[/code] is running.
 class TcpClient extends RefCounted:
+    ## Emitted once the connection (and TLS handshake, if any) is ready.
     signal connected
+    ## Emitted by [method poll] after the connection closes.
     signal disconnected
 
+    ## Connection states reported by [member state].
+    ##
+    ## [code]CLOSED[/code], [code]CONNECTING[/code], [code]CONNECTED[/code],
+    ## [code]CLOSING[/code] and [code]ERROR[/code].
     enum State { CLOSED, CONNECTING, CONNECTED, CLOSING, ERROR }
 
     signal _connect_done(error: Error)
     signal _recv_done(result: Array)
 
+    ## True while the socket is connected and ready for I/O.
     var is_connected_to_host: bool:
         get: return _state == State.CONNECTED
 
+    ## Current connection state, one of [enum State].
     var state: State:
         get: return _state
 
@@ -105,9 +117,12 @@ class TcpClient extends RefCounted:
         return client
 
 
-    ## Connects to [param host]:[param port].
+    ## Connects to [param host]:[param port] and awaits the result.
+    ##
     ## Pass [param tls_options] to perform a TLS handshake after TCP connects.
-    ## A timeout of -1 disables the timeout.
+    ## A [param timeout_ms] of [code]-1[/code] disables the connect timeout.
+    ## Returns [constant OK] on success or an [enum Error] code. The
+    ## connection only advances while [method poll] runs.
     func connect_to_host(
         host: String,
         port: int,
@@ -469,22 +484,33 @@ class TcpClient extends RefCounted:
             disconnected.emit()
 
 
+## Accepts incoming connections and polls every client it owns.
+##
+## Do not call [method TcpClient.poll] on a client that came from
+## [signal client_connected]: the listener polls it.
 class TcpListener extends RefCounted:
+    ## Emitted when a connection is ready. With TLS, only after the handshake.
     signal client_connected(client: TcpClient)
+    ## Emitted by [method poll] after a client closes or is stopped.
     signal client_disconnected(client: TcpClient)
 
+    ## True between [method start] and [method stop].
     var is_listening: bool:
         get: return _listener != null
 
+    ## Number of connected clients.
     var client_count: int:
         get: return _clients.size() - _free_indices.size()
 
+    ## Bound host, as passed to the constructor.
     var host: String:
         get: return _host
 
+    ## Bound port, as passed to the constructor.
     var port: int:
         get: return _port
 
+    ## Allocated client slots. Grows on demand; disconnected slots are reused.
     var capacity: int:
         get: return _clients.size()
 
@@ -501,6 +527,10 @@ class TcpListener extends RefCounted:
     var _pending_tls: Array = []
 
 
+    ## Creates a listener. Call [method start] to bind and listen.
+    ##
+    ## [param handshake_timeout_ms] limits TLS handshakes; [code]-1[/code]
+    ## disables it.
     func _init(
         host: String,
         port: int,

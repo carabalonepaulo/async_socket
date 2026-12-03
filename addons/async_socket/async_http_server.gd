@@ -1,15 +1,33 @@
+## Poll-driven HTTP/1.1 server built on [AsyncSocket].
+##
+## Connect [signal request_received], call [method start], then call
+## [method poll] every frame. Request limits default to 8 MiB bodies and
+## 10,000 headers and can be changed in the constructor.
 class_name AsyncHttpServer
 extends RefCounted
 
+## Ordered, case-insensitive HTTP headers with duplicate support.
+##
+## Lookup is case-insensitive. [method keys] returns unique names, while
+## iteration and [method items] keep duplicates and insertion order.
 class Headers extends RefCounted:
-	## Ordered, case-insensitive HTTP headers with duplicate support.
+
+	## Controls how [method add] treats an existing key.
+	enum AddMode {
+		## Adds the value only when the key is absent.
+		IF_ABSENT,
+		## Always appends, keeping duplicates. This is the default.
+		APPEND,
+		## Replaces every existing occurrence.
+		REPLACE
+	}
 
 
-	enum AddMode { IF_ABSENT, APPEND, REPLACE }
-
-
+	## One header entry, as yielded by iteration and returned by [method find].
 	class Header extends RefCounted:
+		## Header name, with its original casing.
 		var key: String
+		## Header value.
 		var value: String
 
 
@@ -21,6 +39,7 @@ class Headers extends RefCounted:
 	const TOKEN_EXTRA := "!#$%&'*+-.^_`|~"
 
 
+	## Returns true when [param name] is a valid HTTP header token.
 	static func is_valid_name(name: String) -> bool:
 		if name.is_empty():
 			return false
@@ -38,6 +57,8 @@ class Headers extends RefCounted:
 		return true
 
 
+	## Returns true when [param value] contains no control characters, including
+	## CR and LF.
 	static func is_valid_value(value: String) -> bool:
 		for i in value.length():
 			var code := value.unicode_at(i)
@@ -51,6 +72,8 @@ class Headers extends RefCounted:
 		return true
 
 
+	## Returns [constant OK] when every name and value is valid, otherwise
+	## [constant ERR_INVALID_PARAMETER].
 	func validate() -> Error:
 		for entry in _entries:
 			if not is_valid_name(entry.key) or not is_valid_value(entry.value):
@@ -85,6 +108,7 @@ class Headers extends RefCounted:
 		return null if index == -1 else _entries[index]
 
 
+	## Returns true when [param key] is present.
 	func has(key: String) -> bool:
 		return _find(key) != -1
 
@@ -138,6 +162,7 @@ class Headers extends RefCounted:
 		return false
 
 
+	## Returns unique header names in insertion order, with their original casing.
 	func keys() -> PackedStringArray:
 		var result := PackedStringArray()
 		var seen := {}
@@ -191,10 +216,12 @@ class Headers extends RefCounted:
 		return _entries.size()
 
 
+	## Returns true when there are no entries.
 	func is_empty() -> bool:
 		return _entries.is_empty()
 
 
+	## Removes every entry.
 	func clear() -> void:
 		_entries.clear()
 
@@ -205,20 +232,26 @@ class Headers extends RefCounted:
 				return i
 		return -1
 
+## Minimal RFC 3986-style URI splitter.
+##
+## Fields are empty when the corresponding part is absent.
 class Uri extends RefCounted:
 
-	## Minimal RFC 3986-style URI splitter.
-	## The regex is compiled once and reused by every request.
-
+	## Regex used to split the URI. Compiled once and reused.
 	const PATTERN := "^(([^:/?#]+):)?(//([^/?#]*))?([^?#]*)(\\?([^#]*))?(#(.*))?"
 
 	static var _regex: RegEx
 
 
+	## Scheme without the trailing colon, e.g. [code]https[/code].
 	var scheme: String
+	## Authority, e.g. [code]example.com:443[/code].
 	var authority: String
+	## Path portion of the target.
 	var path: String
+	## Query string without the leading [code]?[/code].
 	var query: String
+	## Fragment without the leading [code]#[/code].
 	var fragment: String
 
 
@@ -240,14 +273,18 @@ class Uri extends RefCounted:
 			_regex.compile(PATTERN)
 		return _regex
 
+## Buffered per-connection reader shared by the HTTP parser and request body.
+##
+## Keeps leftover bytes between headers, body chunks and pipelined requests.
+## Low-level helper; most code should use [code]AsyncHttpServer.Body[/code].
 class Reader extends RefCounted:
-	## Buffered per-connection reader shared by the HTTP parser and request body.
-	## Keeps leftover bytes between headers, body chunks and pipelined requests.
 
-
+	## Bytes requested from the socket per read.
 	const DEFAULT_BUFFER_SIZE := 4096
+	## Maximum line length accepted by [method read_line].
 	const DEFAULT_MAX_LINE := 8192
 
+	## The client this reader reads from.
 	var client: AsyncSocket.TcpClient:
 		get: return _client
 
@@ -331,6 +368,7 @@ class Reader extends RefCounted:
 		return [OK, output]
 
 
+	## Bytes already buffered and not read yet.
 	func buffered_bytes() -> int:
 		return _buffer.size()
 
@@ -341,17 +379,31 @@ class Reader extends RefCounted:
 				return i
 		return -1
 
+## Streaming request body reader.
+##
+## The server emits [signal request_received] after the headers and never
+## pre-reads the body. Use [method read_some] to stream it, or [method read_all],
+## [method get_text] and [method get_json] to consume it whole.
 class Body extends RefCounted:
-	## Request body reader. The HTTP server emits request_received after the
-	## headers, leaving reading policy (all, chunks, discard) to the handler.
 
+	## How the request body is framed.
+	enum Framing {
+		## No body.
+		NONE,
+		## Length comes from [code]Content-Length[/code].
+		CONTENT_LENGTH,
+		## Body is split into chunks ([code]Transfer-Encoding: chunked[/code]).
+		CHUNKED
+	}
 
-	enum Framing { NONE, CONTENT_LENGTH, CHUNKED }
-
+	## Line terminator used by chunked framing.
 	const CRLF := '\r\n'
+	## Maximum bytes returned by one chunked [method read_some] call.
 	const READ_CHUNK := 65536
 
+	## Framing of this body, one of [enum Framing].
 	var framing: Framing = Framing.NONE
+	## Bytes left for content-length bodies; [code]-1[/code] for chunked.
 	var remaining: int = 0
 
 	## True once the whole body has been consumed.
@@ -553,20 +605,32 @@ class Body extends RefCounted:
 	func _timeout(timeout_ms: int) -> int:
 		return _default_timeout_ms if timeout_ms < 0 else timeout_ms
 
+## A parsed request, emitted by [signal request_received].
 class Request extends RefCounted:
 
-
+	## HTTP method, e.g. [code]GET[/code] or [code]POST[/code].
 	var method: StringName
+	## Request headers.
 	var headers := Headers.new()
+	## Protocol version, e.g. [code]1.1[/code].
 	var protocol: String
+	## Parsed request target.
 	var uri: Uri
+	## Streaming body reader.
 	var body: Body
 
+## Writes the response for one request.
+##
+## One-shot: [method set_body_text], then [method send]. Streaming:
+## [method send_headers], then [method write] or [method write_text], then
+## [method end]. They all return [enum Error].
 class Response extends RefCounted:
 
-
+	## Emitted right before the headers are queued.
 	signal before_send
+	## Emitted once the response has been flushed to the socket.
 	signal after_send
+	## Emitted when the response is done, successfully or not.
 	signal finished
 
 
@@ -642,12 +706,18 @@ class Response extends RefCounted:
 		511: "Network Authentication Required"
 	}
 
+	## Response headers. Set [code]Content-Type[/code] or [code]Content-Length[/code] here.
 	var headers := Headers.new()
+	## Payload used by [method send].
 	var body := PackedByteArray()
+	## Protocol version taken from the request.
 	var http_version := '1.1'
+	## When true, the server closes the connection after this response.
 	var close_after := false
+	## When true, no body is written. The server sets this for HEAD requests.
 	var suppress_body := false
 
+	## True once [method send_headers] has queued the status line and headers.
 	var headers_sent: bool:
 		get: return _headers_sent
 
@@ -890,10 +960,10 @@ class Response extends RefCounted:
 			_finished = true
 			finished.emit()
 
+## Server-Sent Events helper composed on top of [code]Response[/code] streaming.
 class SseStream extends RefCounted:
-	## Server-Sent Events helper composed on top of Response streaming.
 
-
+	## Line terminator used by the event format.
 	const CRLF := '\r\n'
 
 	var _response: Response
@@ -909,6 +979,7 @@ class SseStream extends RefCounted:
 		_response = response
 
 
+	## Sends the SSE headers. Call once before sending events.
 	func start() -> Error:
 		if _started:
 			return ERR_ALREADY_IN_USE
@@ -925,6 +996,7 @@ class SseStream extends RefCounted:
 		return OK
 
 
+	## Writes one event. [param event], [param id] and [param retry] are optional.
 	func send_event(data: String, event := '', id := '', retry := -1) -> Error:
 		if not _started or _closed:
 			return ERR_UNCONFIGURED
@@ -945,6 +1017,7 @@ class SseStream extends RefCounted:
 		return _response.write_text(payload)
 
 
+	## Writes a comment line, useful as a keep-alive.
 	func comment(text: String) -> Error:
 		if not _started or _closed:
 			return ERR_UNCONFIGURED
@@ -967,10 +1040,13 @@ class SseStream extends RefCounted:
 
 
 
+## Emitted after the request headers are parsed, before the body is read.
 signal request_received(request: Request, response: Response)
 
 
+## Default maximum request body size, in bytes (8 MiB).
 const MAX_BODY := 8_388_608
+## Default maximum number of request headers.
 const MAX_HEADERS := 10_000
 
 
@@ -980,19 +1056,27 @@ var _request_timeout_ms: int
 var _max_body: int
 var _max_headers: int
 
+## True between [method start] and [method stop].
 var is_listening: bool:
 	get: return _socket.is_listening
 
+## Number of open connections.
 var client_count: int:
 	get: return _socket.client_count
 
+## Bound host.
 var host: String:
 	get: return _socket.host
 
+## Bound port.
 var port: int:
 	get: return _socket.port
 
 
+## Creates the server. Call [method start] to bind and listen.
+##
+## [param request_timeout_ms] is used for parsing and body reads.
+## [param max_body] and [param max_headers] override the request limits.
 func _init(
 	host: String,
 	port: int,
@@ -1008,14 +1092,18 @@ func _init(
 	_max_headers = maxi(max_headers, 0)
 
 
+## Starts listening. Returns [constant OK] or an [enum Error] code.
 func start() -> Error:
 	return _socket.start()
 
 
+## Stops listening and disconnects every client.
 func stop() -> void:
 	_socket.stop()
 
 
+## Advances the server by at most [param budget_ms] milliseconds.
+## [code]0[/code] performs a single non-blocking pass.
 func poll(budget_ms: int = 0) -> void:
 	_socket.poll(budget_ms)
 
